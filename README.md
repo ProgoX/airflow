@@ -56,6 +56,23 @@ npm start          # Server starten -> http://localhost:3000
 > der Veranstaltung löschen**. Das ist kein Rechtsrat – im Zweifel im Verein
 > abklären.
 
+### Variante 0 – Schnelltest über IP, ohne Domain (HTTP)
+
+Zum Ausprobieren ohne Domain/Zertifikat – erreichbar unter
+`http://DEINE-SERVER-IP:3000`:
+
+```bash
+docker compose -f docker-compose.http.yml up -d --build
+```
+
+Bei **Hetzner** in der Cloud Firewall eingehend **TCP 3000** freigeben.
+
+> ⚠️ **Unverschlüsselt und ohne Passwortschutz** – nur zum Testen bzw. im
+> vertrauenswürdigen Netz. Für den Echtbetrieb mit Gästedaten die folgende
+> HTTPS-Variante nutzen. (Wer keine eigene Domain kaufen will: eine kostenlose
+> Subdomain oder eine `…sslip.io`-Adresse, die auf die IP zeigt, in die
+> `Caddyfile` eintragen – dann läuft Auto-HTTPS wie unten.)
+
 ### Variante A – Docker + Caddy (empfohlen, Auto-HTTPS)
 
 Voraussetzung: Server mit Docker + Docker-Compose und eine **Domain**, deren
