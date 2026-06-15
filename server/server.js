@@ -1,8 +1,9 @@
 /* ================================================================== *
- *  server.js  ·  Server (browserbasiertes Hosting)
+ *  server.js  ·  Rundflug-Dispatchboard
  *  - liefert das gebaute Frontend (dist/) aus
  *  - hält den zentralen Stand und verteilt Änderungen per WebSocket
  *  - persistiert nach data/board.json (übersteht Neustart)
+ *  - Auth: PBKDF2-Passwörter, Token-Sessions, Rollen-Gating
  * ================================================================== */
 import express from "express";
 import { WebSocketServer } from "ws";
@@ -10,67 +11,56 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { pbkdf2Sync, randomBytes } from "crypto";
 import { seedFleet, applyAction } from "../src/boardLogic.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
 const DIST = path.join(ROOT, "dist");
 const DATA = path.join(ROOT, "data", "board.json");
+const USERS_FILE = path.join(ROOT, "data", "users.json");
 const PORT = process.env.PORT || 3000;
 
-/* ---- Zustand laden/speichern ---- */
-function load() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
-    if (Array.isArray(raw) && raw.length) return raw;
-  } catch (_) {}
-  return seedFleet();
-}
-let state = load();
+/* ================================================================== */
+/*  Passwort-Hashing (PBKDF2, kein externer Dependency)              */
+/* ================================================================== */
+const PBKDF2_ITERS = 100_000;
+const hashPwd = (pwd) => {
+  const salt = randomBytes(16).toString("hex");
+  const hash = pbkdf2Sync(pwd, salt, PBKDF2_ITERS, 32, "sha256").toString("hex");
+  return `${salt}:${hash}`;
+};
+const verifyPwd = (pwd, stored) => {
+  const [salt, h] = (stored || "").split(":");
+  if (!salt || !h) return false;
+  return pbkdf2Sync(pwd, salt, PBKDF2_ITERS, 32, "sha256").toString("hex") === h;
+};
 
-let saveTimer = null;
-function persist() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(path.dirname(DATA), { recursive: true });
-      fs.writeFileSync(DATA, JSON.stringify(state));
-    } catch (e) { console.error("Speichern fehlgeschlagen:", e.message); }
-  }, 300);
-}
+/* ================================================================== */
+/*  Benutzer-Persistenz                                               */
+/* ================================================================== */
+const VALID_ROLES = ["admin", "dispatch", "kasse", "viewer"];
 
-/* ---- HTTP: gebautes Frontend ---- */
-const app = express();
-if (fs.existsSync(DIST)) {
-  app.use(express.static(DIST));
-  app.get("*", (_req, res) => res.sendFile(path.join(DIST, "index.html")));
-} else {
-  app.get("*", (_req, res) =>
-    res.status(503).send("Frontend noch nicht gebaut. Bitte zuerst: npm run build"));
+function loadUsers() {
+  try { return JSON.parse(fs.readFileSync(USERS_FILE, "utf8")); } catch { return null; }
+}
+function saveUsers(list) {
+  fs.mkdirSync(path.dirname(USERS_FILE), { recursive: true });
+  fs.writeFileSync(USERS_FILE, JSON.stringify(list, null, 2));
 }
 
-const server = http.createServer(app);
-
-/* ---- WebSocket: Live-Sync ---- */
-const wss = new WebSocketServer({ server });
-function broadcast() {
-  const msg = JSON.stringify({ type: "state", fleet: state });
-  wss.clients.forEach((c) => { if (c.readyState === 1) c.send(msg); });
+let users = loadUsers();
+if (!users || users.length === 0) {
+  users = [{
+    id: randomBytes(8).toString("hex"),
+    username: "admin",
+    passwordHash: hashPwd("admin"),
+    role: "admin",
+    createdAt: new Date().toISOString(),
+  }];
+  saveUsers(users);
+  console.log("\n  ⚠️  Standardbenutzer angelegt: admin / admin");
+  console.log("  Bitte sofort in der Benutzerverwaltung ändern!\n");
 }
-wss.on("connection", (ws) => {
-  ws.send(JSON.stringify({ type: "state", fleet: state }));
-  ws.on("message", (data) => {
-    let action;
-    try { action = JSON.parse(data); } catch (_) { return; }
-    if (!action || typeof action.type !== "string") return;
-    state = applyAction(state, action);
-    persist();
-    broadcast();
-  });
-});
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
-  console.log(`  Lokal:       http://localhost:${PORT}`);
-  console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README\n`);
-});
+/* ===

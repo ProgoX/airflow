@@ -65,7 +65,4 @@ export function applyAction(fleet, a) {
       return fleet.filter((ac) => ac.id !== a.acId);
     case "reset":
       return seedFleet();
-    default:
-      return fleet;
-  }
-}
+    /* ---- Passenger management ---- *

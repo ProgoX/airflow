@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle, RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff } from "lucide-react";
+import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
+  RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog } from "lucide-react";
 import { uid, seat, seedFleet, applyAction } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -16,6 +18,13 @@ const STATUS = {
 };
 const AMBER = "#F5B544";
 const RED = "#F0506E";
+
+const ROLE_META = {
+  admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
+  dispatch: { label: "Dispatch", color: "#22D3EE", Icon: Plane },
+  kasse:    { label: "Kasse",    color: "#F5B544", Icon: ShoppingCart },
+  viewer:   { label: "Viewer",   color: "#64748B", Icon: Eye },
+};
 
 /* ================================================================== */
 /*  Weight & Balance                                                  */
@@ -68,16 +77,23 @@ function evaluateWB(wb, weights) {
 }
 const capOf = (ac) => (ac.wb?.seats?.length || 0);
 
-/* ---- misc ---- */
+/* ---- Passengers-Compat-Helper ---- */
+/* Gibt Passagierliste zurück – rückwärtskompatibel mit alten groups die nur weights[] haben */
+const groupPassengers = (g) =>
+  g.passengers || (g.weights || []).map((w, i) => ({ id: uid(), name: `Gast ${i + 1}`, weight: w }));
+
+const groupWeights = (g) =>
+  g.passengers ? g.passengers.map((p) => p.weight) : (g.weights || []);
+
+/* ---- misc utils ---- */
 const nowHM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const addMin = (hm, min) => { const [h, m] = hm.split(":").map(Number); const t = new Date(); t.setHours(h, m + min, 0, 0); return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`; };
 const elapsed = (ts) => { const s = Math.max(0, Math.floor((Date.now() - ts) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
 const wColor = (pct) => (pct > 100 ? RED : pct >= 96 ? AMBER : STATUS.frei.color);
-
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const hmToMs = (hm, baseNow) => { const [h, m] = (hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
-/* Sperrzeiten als heutige ms-Bereiche (vergangene/ungültige raus) */
+
 function blockRanges(ac, nowMs) {
   return (ac.blocks || [])
     .map((b) => ({ id: b.id, reason: b.reason, s: hmToMs(b.start, nowMs), e: hmToMs(b.end, nowMs) }))
@@ -87,7 +103,6 @@ function blockRanges(ac, nowMs) {
 const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
 
-/* nächster Zeitpunkt für eine NEUE Gruppe – Umlauf liegt nie in einer Sperrzeit */
 function nextSlotMs(ac, nowMs) {
   if (ac.status === "aus") return null;
   const cycle = (ac.cycleMin || 40) * 60000;
@@ -99,38 +114,318 @@ function nextSlotMs(ac, nowMs) {
   return clear(t);
 }
 
+/* ---- API helper ---- */
+const apiToken = () => sessionStorage.getItem("rb_token") || "";
+const apiFetch = (url, opts = {}) => fetch(url, {
+  ...opts,
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken()}`, ...(opts.headers || {}) },
+  body: opts.body ? JSON.stringify(opts.body) : undefined,
+});
+
+/* ================================================================== */
+/*  LiveClock                                                         */
+/* ================================================================== */
+function LiveClock() {
+  const [time, setTime] = useState("");
+  useEffect(() => {
+    const tick = () => {
+      const d = new Date();
+      setTime(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`);
+    };
+    tick();
+    const i = setInterval(tick, 1000);
+    return () => clearInterval(i);
+  }, []);
+  return <span className="rb-clock">{time}</span>;
+}
+
+/* ================================================================== */
+/*  Login-Seite                                                       */
+/* ================================================================== */
+function LoginPage({ onLogin }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setLoading(true); setError("");
+    try {
+      const r = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await r.json();
+      if (!r.ok) { setError(data.error || "Anmeldung fehlgeschlagen"); setLoading(false); return; }
+      sessionStorage.setItem("rb_token", data.token);
+      sessionStorage.setItem("rb_role", data.role);
+      sessionStorage.setItem("rb_username", data.username);
+      sessionStorage.setItem("rb_userId", data.userId);
+      onLogin(data);
+    } catch (_) { setError("Server nicht erreichbar"); setLoading(false); }
+  };
+
+  return (
+    <div className="rb-root rb-login-bg">
+      <style>{CSS}</style>
+      <div className="rb-login-card">
+        <div className="rb-login-brand">
+          <div className="rb-brand-mark" style={{ width: 56, height: 56, borderRadius: 15, fontSize: 28 }}>
+            <Plane size={28} strokeWidth={2} />
+          </div>
+          <h1 style={{ fontFamily: "'Oswald'", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>Rundflug-Dispatch</h1>
+          <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>Open Airport Freiburg</p>
+        </div>
+        <form className="rb-login-form" onSubmit={submit}>
+          <div className="rb-field">
+            <label>Benutzername</label>
+            <input autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Benutzername" autoComplete="username" />
+          </div>
+          <div className="rb-field">
+            <label>Passwort</label>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Passwort" autoComplete="current-password" />
+          </div>
+          {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
+          <button className="rb-go" style={{ width: "100%", justifyContent: "center", marginTop: 4 }} disabled={loading || !username || !password}>
+            {loading ? "Anmelden …" : "Anmelden"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
+/*  User Management Modal (Admin only)                                */
+/* ================================================================== */
+function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
+  const [users, setUsers] = useState([]);
+  const [form, setForm] = useState({ username: "", password: "", role: "dispatch" });
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const load = () => apiFetch("/api/users").then((r) => r.json()).then((d) => Array.isArray(d) && setUsers(d));
+  useEffect(() => { load(); }, []); // eslint-disable-line
+
+  const create = async () => {
+    if (!form.username || !form.password) { setError("Name und Passwort erforderlich"); return; }
+    setLoading(true); setError("");
+    const r = await apiFetch("/api/users", { method: "POST", body: form });
+    const data = await r.json();
+    if (!r.ok) { setError(data.error); setLoading(false); return; }
+    setForm({ username: "", password: "", role: "dispatch" });
+    setLoading(false);
+    load();
+  };
+
+  const del = async (id, username) => {
+    if (!confirm(`Benutzer "${username}" wirklich löschen?`)) return;
+    const r = await apiFetch(`/api/users/${id}`, { method: "DELETE" });
+    const data = await r.json();
+    if (!r.ok) { setError(data.error); return; }
+    load();
+  };
+
+  const changeRole = async (id, role) => {
+    const r = await apiFetch(`/api/users/${id}/role`, { method: "PUT", body: { role } });
+    const data = await r.json();
+    if (!r.ok) { setError(data.error); return; }
+    load();
+  };
+
+  const ROLES = ["admin", "dispatch", "kasse", "viewer"];
+  const roleLabel = (r) => ROLE_META[r]?.label || r;
+
+  return (
+    <Modal onClose={onClose} title="Benutzerverwaltung" wide accent="#F0506E">
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+
+        {/* Bestehende Benutzer */}
+        <div className="rb-block">
+          <h4>Benutzer ({users.length})</h4>
+          {users.length === 0 && <div className="rb-empty2">Keine Benutzer.</div>}
+          {users.map((u) => {
+            const meta = ROLE_META[u.role] || ROLE_META.viewer;
+            return (
+              <div key={u.id} className="rb-bl-row" style={u.id === currentUserId ? { borderColor: "#22D3EE55" } : undefined}>
+                <div className="rb-bl-info">
+                  <span className="rb-grp-name">{u.username} {u.id === currentUserId && <em style={{ color: "#22D3EE", fontStyle: "normal", fontSize: 11 }}>· du</em>}</span>
+                  <span className="rb-grp-meta" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className="rb-role-pill" style={{ background: meta.color + "22", color: meta.color, border: `1px solid ${meta.color}55` }}>{meta.label}</span>
+                    <span style={{ color: "var(--txt3)" }}>Erstellt: {new Date(u.createdAt).toLocaleDateString("de-DE")}</span>
+                  </span>
+                </div>
+                <div className="rb-bl-act">
+                  {/* Rolle ändern */}
+                  <select className="rb-role-select" value={u.role}
+                    onChange={(e) => changeRole(u.id, e.target.value)}
+                    disabled={u.id === currentUserId}>
+                    {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+                  </select>
+                  <button className="rb-mini" title="Passwort ändern" onClick={() => onChangePassword(u.id, u.username)}><Key size={14} /></button>
+                  <button className="rb-mini danger" title="Löschen" disabled={u.id === currentUserId} onClick={() => del(u.id, u.username)}><Trash2 size={14} /></button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Neuen Benutzer anlegen */}
+        <div className="rb-block" style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
+          <h4>Neuen Benutzer anlegen</h4>
+          <div className="rb-split" style={{ marginBottom: 10 }}>
+            <div className="rb-field"><label>Benutzername</label>
+              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="z. B. max.mueller" />
+            </div>
+            <div className="rb-field"><label>Passwort</label>
+              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="mind. 4 Zeichen" />
+            </div>
+          </div>
+          <div className="rb-field" style={{ maxWidth: 220 }}><label>Rolle</label>
+            <div className="rb-seg">
+              {ROLES.map((r) => (
+                <button key={r} className={form.role === r ? "on" : ""} onClick={() => setForm({ ...form, role: r })}>{roleLabel(r)}</button>
+              ))}
+            </div>
+          </div>
+          {error && <div className="rb-login-error" style={{ marginTop: 8 }}><AlertTriangle size={14} /> {error}</div>}
+        </div>
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" onClick={onClose}>Schließen</button>
+        <button className="rb-go" disabled={loading || !form.username || !form.password} onClick={create}><Plus size={16} /> Anlegen</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/*  Change Password Modal                                             */
+/* ================================================================== */
+function ChangePasswordModal({ userId, username, onClose }) {
+  const [pw, setPw] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+
+  const submit = async () => {
+    if (pw !== pw2) { setError("Passwörter stimmen nicht überein"); return; }
+    if (pw.length < 4) { setError("Mindestens 4 Zeichen"); return; }
+    setError("");
+    const r = await apiFetch(`/api/users/${userId}/password`, { method: "PUT", body: { newPassword: pw } });
+    const data = await r.json();
+    if (!r.ok) { setError(data.error || "Fehler"); return; }
+    setDone(true);
+  };
+
+  return (
+    <Modal onClose={onClose} title={`Passwort ändern · ${username}`} accent="#F5B544">
+      {done ? (
+        <div style={{ textAlign: "center", padding: "20px 0" }}>
+          <Check size={32} style={{ color: STATUS.frei.color }} />
+          <p style={{ marginTop: 12, color: "var(--txt2)" }}>Passwort erfolgreich geändert.</p>
+          <button className="rb-go" style={{ marginTop: 16 }} onClick={onClose}>Fertig</button>
+        </div>
+      ) : (
+        <>
+          <div className="rb-form">
+            <div className="rb-field"><label>Neues Passwort</label>
+              <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="mind. 4 Zeichen" />
+            </div>
+            <div className="rb-field"><label>Wiederholen</label>
+              <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Passwort wiederholen" />
+            </div>
+            {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
+          </div>
+          <div className="rb-modal-foot">
+            <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
+            <button className="rb-go" onClick={submit}><Check size={16} /> Speichern</button>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/*  Main Board                                                        */
 /* ================================================================== */
 export default function RundflugBoard() {
   const [fleet, setFleet] = useState(null);
   const [connected, setConnected] = useState(false);
   const [, setTick] = useState(0);
+
+  // Auth
+  const [authStatus, setAuthStatus] = useState("checking"); // 'checking'|'login'|'ready'
+  const [role, setRole] = useState(null);
+  const [username, setUsername] = useState(null);
+  const [userId, setUserId] = useState(null);
+
+  // Modals
   const [booking, setBooking] = useState(false);
   const [bookingFor, setBookingFor] = useState(null);
   const [detailId, setDetailId] = useState(null);
   const [showFleet, setShowFleet] = useState(false);
+  const [showUsers, setShowUsers] = useState(false);
+  const [changePwFor, setChangePwFor] = useState(null); // {userId, username}
+
   const wsRef = useRef(null);
   const queueRef = useRef([]);
 
-  // WebSocket zum Pi-Server: empfängt zentralen Stand, sendet Aktionen
+  const canDispatch = role === "admin" || role === "dispatch";
+  const canBook = canDispatch || role === "kasse";
+
+  // Auth: check sessionStorage on first load
   useEffect(() => {
+    const t = sessionStorage.getItem("rb_token");
+    if (!t) { setAuthStatus("login"); return; }
+    setRole(sessionStorage.getItem("rb_role"));
+    setUsername(sessionStorage.getItem("rb_username"));
+    setUserId(sessionStorage.getItem("rb_userId"));
+    // WS connection will confirm or reject
+  }, []);
+
+  // WebSocket
+  useEffect(() => {
+    if (authStatus === "login") return; // not yet authenticated
     let stop = false, ws;
     const connect = () => {
       if (stop) return;
+      const token = sessionStorage.getItem("rb_token") || "";
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      const url = import.meta.env && import.meta.env.DEV ? "ws://localhost:3000" : `${proto}://${location.host}`;
-      ws = new WebSocket(url);
+      const base = import.meta.env?.DEV ? "ws://localhost:3000" : `${proto}://${location.host}`;
+      ws = new WebSocket(`${base}?token=${encodeURIComponent(token)}`);
       wsRef.current = ws;
       ws.onopen = () => { setConnected(true); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
-      ws.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.type === "state") setFleet(m.fleet); } catch (_) {} };
+      ws.onmessage = (e) => {
+        try {
+          const m = JSON.parse(e.data);
+          if (m.type === "authError") {
+            sessionStorage.clear();
+            setAuthStatus("login");
+            setFleet(null);
+            stop = true;
+            ws.close();
+            return;
+          }
+          if (m.type === "state") {
+            setFleet(m.fleet);
+            if (m.role) { setRole(m.role); setUsername(m.username); setUserId(m.userId); }
+            setAuthStatus("ready");
+          }
+        } catch (_) {}
+      };
       ws.onclose = () => { setConnected(false); if (!stop) setTimeout(connect, 1500); };
       ws.onerror = () => { try { ws.close(); } catch (_) {} };
     };
     connect();
     return () => { stop = true; try { ws && ws.close(); } catch (_) {} };
-  }, []);
+  }, [authStatus]);
+
   useEffect(() => { const i = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(i); }, []);
 
-  // Aktion: lokal optimistisch anwenden + an Server senden (gleicher Reducer)
   const dispatch = useCallback((action) => {
     setFleet((f) => (Array.isArray(f) ? applyAction(f, action) : f));
     const ws = wsRef.current;
@@ -153,6 +448,35 @@ export default function RundflugBoard() {
   const removeAircraft = (id) => dispatch({ type: "removeAircraft", acId: id });
   const resetFleet = () => dispatch({ type: "reset" });
 
+  const doAddPassenger = (acId, where, groupId, updatedGroup) =>
+    dispatch({ type: "addPassenger", acId, where, groupId, group: updatedGroup });
+  const doRemovePassenger = (acId, where, groupId, updatedGroup) =>
+    dispatch({ type: "removePassenger", acId, where, groupId, group: updatedGroup });
+  const doMoveGroup = (params) => dispatch({ type: "moveGroup", ...params, ts: Date.now() });
+
+  const logout = async () => {
+    try { await apiFetch("/api/logout", { method: "POST" }); } catch (_) {}
+    sessionStorage.clear();
+    setAuthStatus("login");
+    setFleet(null);
+    setRole(null);
+    setUsername(null);
+  };
+
+  // ---- Auth: Login + Checking screens ----
+  if (authStatus === "checking") {
+    return (
+      <div className="rb-root rb-loading"><style>{CSS}</style><Plane size={40} strokeWidth={1.5} /><span>Lade …</span></div>
+    );
+  }
+  if (authStatus === "login") {
+    return <LoginPage onLogin={(data) => {
+      setRole(data.role); setUsername(data.username); setUserId(data.userId);
+      setAuthStatus("ws-connecting");
+      setTimeout(() => setAuthStatus("connecting"), 50);
+    }} />;
+  }
+  // waiting for WS to confirm
   if (!fleet) return (
     <div className="rb-root rb-loading"><style>{CSS}</style><Plane size={40} strokeWidth={1.5} />
       <span>{connected ? "Stand wird geladen …" : "Verbinde mit Server …"}</span></div>
@@ -162,6 +486,7 @@ export default function RundflugBoard() {
   const blGroups = fleet.reduce((n, a) => n + a.backlog.length, 0);
   const blGuests = fleet.reduce((n, a) => n + a.backlog.reduce((m, g) => m + g.guests, 0), 0);
   const detail = detailId ? fleet.find((a) => a.id === detailId) : null;
+  const roleMeta = ROLE_META[role] || ROLE_META.viewer;
 
   return (
     <div className="rb-root">
@@ -179,20 +504,37 @@ export default function RundflugBoard() {
           <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} Gäste`} label="Backlog" />
         </div>
         <div className="rb-actions">
+          <LiveClock />
           <span className="rb-conn" title={connected ? "Mit Server verbunden" : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
             {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
           </span>
-          <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
-          <button className="rb-primary" onClick={() => { setBookingFor(null); setBooking(true); }}><Plus size={18} /> Neue Buchung</button>
+          {/* Rolle-Chip + Benutzer-Menü */}
+          <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
+            <roleMeta.Icon size={13} />{username}
+          </span>
+          {role === "admin" && (
+            <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
+          )}
+          <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
+          {canDispatch && (
+            <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
+          )}
+          {canBook && (
+            <button className="rb-primary" onClick={() => { setBookingFor(null); setBooking(true); }}><Plus size={18} /> Neue Buchung</button>
+          )}
+          <button className="rb-icon-btn" title="Abmelden" onClick={logout}><LogOut size={18} /></button>
         </div>
       </header>
 
       <main className="rb-grid">
         {fleet.map((ac) => (
-          <Strip key={ac.id} ac={ac} onOpen={() => setDetailId(ac.id)}
+          <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
+            onOpen={() => setDetailId(ac.id)}
             onPrimary={() => {
-              if (ac.status === "frei" && ac.backlog.length) return pullToBriefing(ac.id);
+              if (!canBook) return;
+              if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefing(ac.id); return; }
               if (ac.status === "frei") { setBookingFor(ac.id); setBooking(true); return; }
+              if (!canDispatch) return;
               if (ac.status === "briefing") return takeoff(ac.id);
               if (ac.status === "luft") return land(ac.id);
               if (ac.status === "aus") return toggleAus(ac.id);
@@ -210,15 +552,24 @@ export default function RundflugBoard() {
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} onClose={() => setDetailId(null)}
+        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canBook={canBook}
+          onClose={() => setDetailId(null)}
           onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefing(detail.id, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
-          onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }} />
+          onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
+          onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
       {showFleet && <FleetModal fleet={fleet} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
+      {showUsers && (
+        <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
+          onChangePassword={(uid, un) => { setShowUsers(false); setChangePwFor({ userId: uid, username: un }); }} />
+      )}
+      {changePwFor && (
+        <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} onClose={() => setChangePwFor(null)} />
+      )}
     </div>
   );
 }
@@ -226,17 +577,22 @@ export default function RundflugBoard() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, onOpen, onPrimary }) {
+function Strip({ ac, role, canDispatch, canBook, onOpen, onPrimary }) {
   const s = STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
   const pct = a ? wPct(a.totalKg, a.mtow) : 0;
+  const freeSeats = a ? Math.max(0, cap - a.guests) : 0;
+  const showFreeSeats = a && freeSeats > 0 && cap >= 2;
 
   let actionLabel = "Buchung +", ActionIcon = Plus;
   if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
   else if (ac.status === "briefing") { actionLabel = "Gestartet"; ActionIcon = Plane; }
   else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
+
+  // Welche Aktionen erlaubt?
+  const showAction = ac.status === "frei" ? canBook : canDispatch;
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -253,7 +609,8 @@ function Strip({ ac, onOpen, onPrimary }) {
           {a ? (
             <>
               <div className="rb-grp">
-                <span className="rb-grp-name">{a.label || "Gruppe"}</span>
+                <span className="rb-grp-name">{a.label || a.name || "Gruppe"}</span>
+                {a.ticket && <span className="rb-ticket-chip">#{a.ticket}</span>}
                 <span className="rb-grp-meta">{a.guests} {a.guests === 1 ? "Gast" : "Gäste"}</span>
               </div>
               {ac.status === "luft" ? (
@@ -268,6 +625,11 @@ function Strip({ ac, onOpen, onPrimary }) {
                     <Check size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "ok"}
                   </span>
                 </div>
+              )}
+              {showFreeSeats && (
+                <span className="rb-free-seats" style={{ color: AMBER, borderColor: AMBER + "55" }}>
+                  <Plus size={10} /> {freeSeats} {freeSeats === 1 ? "Platz frei" : "Plätze frei"}
+                </span>
               )}
             </>
           ) : <div className="rb-empty">Kein aktiver Flug</div>}
@@ -296,9 +658,11 @@ function Strip({ ac, onOpen, onPrimary }) {
           <span className="rb-open-hint">Details <ChevronRight size={13} /></span>
         </div>
       </button>
-      <button className="rb-action" style={{ background: s.color }} onClick={onPrimary}>
-        <ActionIcon size={18} strokeWidth={2.4} /><span>{actionLabel}</span>
-      </button>
+      {showAction && (
+        <button className="rb-action" style={{ background: s.color }} onClick={onPrimary}>
+          <ActionIcon size={18} strokeWidth={2.4} /><span>{actionLabel}</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -314,12 +678,13 @@ function Stat({ color, value, label, sub }) {
 }
 
 /* ================================================================== */
-/*  Booking modal – auto-filter by guest weights                      */
+/*  Booking Modal                                                     */
 /* ================================================================== */
 function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
+  const [ticket, setTicket] = useState("");
   const [weights, setWeights] = useState(Array(maxCap).fill(""));
   const [acId, setAcId] = useState(null);
   const [duration, setDuration] = useState(20);
@@ -330,18 +695,31 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
   const total = w.reduce((a, b) => a + (b || 0), 0);
   const nowMs = Date.now();
 
-  // evaluate every aircraft
+  /* ---- Scoring: höherer Score = bessere Empfehlung ---- */
+  const scoreAc = (ac, ev) => {
+    let s = 0;
+    const ab = activeBlock(ac, nowMs);
+    if (ab) return -99999;
+    if (ac.status === "frei" && !ac.active && !ac.backlog.length) s += 2000; // sofort frei
+    if (capOf(ac) === guests) s += 1000;                                     // exakter Kapazitäts-Fit
+    else if (capOf(ac) < guests) return -99999;
+    // 3-Sitzer + Gruppe füllt ihn: Bonus
+    if (capOf(ac) === 3 && guests === 3) s += 500;
+    // Abzug nach Wartezeit
+    const slot = nextSlotMs(ac, nowMs);
+    s -= Math.round((slot - nowMs) / 60000);
+    return s;
+  };
+
   const evals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
   const possible = evals
     .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
-    .sort((a, b) => nextSlotMs(a.ac, nowMs) - nextSlotMs(b.ac, nowMs)); // schnellster Slot zuerst
+    .sort((a, b) => scoreAc(b.ac, b.ev) - scoreAc(a.ac, a.ev));
   const excluded = evals
     .filter((e) => e.ev.state !== "pending" && !(e.ev.state === "ok" && e.ac.status !== "aus"))
     .map((e) => ({ ...e, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
 
-  // keep selection valid
   useEffect(() => { if (acId && !possible.find((e) => e.ac.id === acId)) setAcId(null); }, [guests, weights.join(",")]); // eslint-disable-line
-  // Rückkehrzeit-Vorschlag = nächster Slot des gewählten Fliegers
   useEffect(() => {
     const c = possible.find((e) => e.ac.id === acId);
     if (c) setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
@@ -352,10 +730,14 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
 
   const makeGroup = () => {
     const e = chosen.ev;
+    const passengers = w.map((wt, i) => ({ id: uid(), name: `Gast ${i + 1}`, weight: wt }));
     return {
-      id: uid(), label: label.trim(), guests, weights: w, totalKg: Math.round(e.totalW),
-      cg: e.cg, mtow: num(chosen.ac.wb.mtow), cgFwd: num(chosen.ac.wb.cgFwd), cgAft: num(chosen.ac.wb.cgAft),
-      unit: chosen.ac.wb.unit || "m", seating: e.seating, durationMin: duration, returnTime, takeoffTs: undefined,
+      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(),
+      guests, weights: w, passengers,
+      totalKg: Math.round(e.totalW), cg: e.cg,
+      mtow: num(chosen.ac.wb.mtow), cgFwd: num(chosen.ac.wb.cgFwd), cgAft: num(chosen.ac.wb.cgAft),
+      unit: chosen.ac.wb.unit || "m", seating: e.seating,
+      durationMin: duration, returnTime, takeoffTs: undefined,
     };
   };
 
@@ -366,16 +748,21 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
       <div className="rb-form">
         <div className="rb-split">
           <div className="rb-field">
-            <label>Name / Ticket (optional)</label>
-            <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller od. #142" />
+            <label>Name (optional)</label>
+            <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller" />
           </div>
           <div className="rb-field">
-            <label>Anzahl Gäste</label>
-            <div className="rb-seg">
-              {Array.from({ length: maxCap }, (_, i) => i + 1).map((n) => (
-                <button key={n} className={n === guests ? "on" : ""} onClick={() => { setGuests(n); setAcId(null); }}>{n}</button>
-              ))}
-            </div>
+            <label>Ticketnummer (optional)</label>
+            <input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="z. B. 142" />
+          </div>
+        </div>
+
+        <div className="rb-field">
+          <label>Anzahl Gäste</label>
+          <div className="rb-seg">
+            {Array.from({ length: maxCap }, (_, i) => i + 1).map((n) => (
+              <button key={n} className={n === guests ? "on" : ""} onClick={() => { setGuests(n); setAcId(null); }}>{n}</button>
+            ))}
           </div>
         </div>
 
@@ -391,32 +778,37 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
         </div>
 
         <div className="rb-field">
-          <label>{allWeights ? `Mögliche Flieger (${possible.length}) · nach nächstem Slot` : "Mögliche Flieger"}</label>
+          <label>{allWeights ? `Mögliche Flieger (${possible.length}) · Empfehlung zuerst` : "Mögliche Flieger"}</label>
           {!allWeights && <div className="rb-empty2">Gewichte aller Gäste eingeben → Flieger werden automatisch nach Masse & Schwerpunkt gefiltert.</div>}
           {allWeights && possible.length === 0 && <div className="rb-empty2" style={{ color: RED }}>Kein Flieger nimmt diese Beladung. Gewichte prüfen oder Gruppe aufteilen.</div>}
           {allWeights && (
             <div className="rb-ac-list">
-              {possible.map(({ ac, ev }) => {
+              {possible.map(({ ac, ev }, idx) => {
                 const pct = wPct(ev.totalW, num(ac.wb.mtow));
                 const free = ac.status === "frei" && !ac.active;
                 const slot = nextSlotMs(ac, nowMs);
                 const min = Math.round((slot - nowMs) / 60000);
                 const ab = activeBlock(ac, nowMs);
                 const slotFree = ac.status === "frei" && !ac.backlog.length && !ab;
+                const isTop = idx === 0;
                 return (
-                  <button key={ac.id} className={"rb-ac-opt" + (ac.id === acId ? " sel" : "")} onClick={() => setAcId(ac.id)}>
+                  <button key={ac.id} className={"rb-ac-opt" + (ac.id === acId ? " sel" : "") + (isTop ? " top" : "")} onClick={() => setAcId(ac.id)}>
+                    {isTop && (
+                      <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>
+                    )}
                     <div className="rb-ac-opt-top">
                       <span className="rb-ac-reg">{ac.reg}</span>
                       <span className="rb-ac-slot" style={{ color: ab ? RED : slotFree ? STATUS.frei.color : AMBER }}>
                         <Clock size={11} /> {ab ? `gesperrt bis ${fmtHM(ab.e)}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
                       </span>
                     </div>
-                    <span className="rb-ac-type">{ac.type} · {STATUS[ac.status].label.toLowerCase()}</span>
+                    <span className="rb-ac-type">{ac.type} · {STATUS[ac.status].label.toLowerCase()} · {capOf(ac)} {capOf(ac)===1?"Platz":"Plätze"}</span>
                     <div className="rb-ac-wb">
                       <span><Scale size={11} /> {Math.round(ev.totalW)}/{ac.wb.mtow} kg ({Math.round(pct)}%)</span>
                       <span><Gauge size={11} /> CG {ev.cg.toFixed(2)} <em>({num(ac.wb.cgFwd).toFixed(2)}–{num(ac.wb.cgAft).toFixed(2)})</em></span>
                     </div>
                     {!free && <span className="rb-ac-busy">nur Backlog möglich</span>}
+                    {capOf(ac) === guests && <span className="rb-ac-full-badge">voll besetzt</span>}
                   </button>
                 );
               })}
@@ -450,7 +842,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
           <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
             <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
         </div>
-        <p className="rb-hint">Planungshilfe – verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet. (Vereinfachte CG-Hülle: vordere/hintere Grenze konstant; Pilot & Sprit als Standardwerte je Flieger.)</p>
+        <p className="rb-hint">Planungshilfe – verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet.</p>
       </div>
 
       <div className="rb-modal-foot">
@@ -463,392 +855,270 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
 }
 
 /* ================================================================== */
-/*  Detail modal                                                      */
+/*  Add Passenger Modal                                               */
 /* ================================================================== */
-function DetailModal({ ac, onClose, onTakeoff, onLand, onCancel, onPull, onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock }) {
+function AddPassengerModal({ ac, group, where, groupId, onClose, onConfirm }) {
+  const [name, setName] = useState("");
+  const [weight, setWeight] = useState("");
+  const [result, setResult] = useState(null);
+
+  const existingWeights = groupWeights(group);
+  const existingPassengers = groupPassengers(group);
+  const cap = capOf(ac);
+  const freeSeats = cap - group.guests;
+
+  useEffect(() => {
+    const w = Number(weight);
+    if (w > 0) {
+      const allW = [...existingWeights, w];
+      const ev = evaluateWB(ac.wb, allW);
+      setResult(ev);
+    } else {
+      setResult(null);
+    }
+  }, [weight]); // eslint-disable-line
+
+  const submit = () => {
+    if (!result || result.state !== "ok") return;
+    const newPassenger = { id: uid(), name: name.trim() || `Gast ${group.guests + 1}`, weight: Number(weight) };
+    const newPassengers = [...existingPassengers, newPassenger];
+    const newWeights = newPassengers.map((p) => p.weight);
+    const updatedGroup = {
+      ...group,
+      guests: group.guests + 1,
+      weights: newWeights,
+      passengers: newPassengers,
+      totalKg: Math.round(result.totalW),
+      cg: result.cg,
+      seating: result.seating,
+    };
+    onConfirm(updatedGroup);
+  };
+
+  const reason = (st) => ({ cap: "Kapazität überschritten", weight: "Übergewicht", cg: "Schwerpunkt außerhalb", incomplete: "W&B fehlt" }[st] || st);
+
+  return (
+    <Modal onClose={onClose} title={`Person hinzufügen · ${ac.reg}`} accent={AMBER}>
+      <div className="rb-form">
+        <p className="rb-hint" style={{ marginTop: 0 }}>
+          Aktuelle Gruppe: {group.guests} {group.guests === 1 ? "Gast" : "Gäste"} · {group.guests} / {cap} Plätzen belegt.
+          Noch {freeSeats} {freeSeats === 1 ? "Platz" : "Plätze"} frei.
+        </p>
+        <div className="rb-split">
+          <div className="rb-field"><label>Name (optional)</label>
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={`Gast ${group.guests + 1}`} />
+          </div>
+          <div className="rb-field"><label>Gewicht (kg)</label>
+            <input type="number" inputMode="numeric" min="1" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="kg" />
+          </div>
+        </div>
+
+        {result && result.state === "ok" && (
+          <div className="rb-seating">
+            <span className="rb-seating-h"><Check size={12} /> W&B ok · neue Gesamtmasse</span>
+            <div className="rb-seating-rows">
+              {result.seating.map((s, i) => (
+                <span key={i} className="rb-seat-row"><b>{s.seat}</b> ← {s.weight} kg</span>
+              ))}
+            </div>
+            <span className="rb-seating-cg">{Math.round(result.totalW)} kg · CG {result.cg.toFixed(2)} {ac.wb?.unit}</span>
+          </div>
+        )}
+        {result && result.state !== "ok" && (
+          <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> {reason(result.state)} – Person passt nicht.</div>
+        )}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
+        <button className="rb-go" disabled={!result || result.state !== "ok"} onClick={submit}>
+          <UserPlus size={16} /> Hinzufügen
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/*  Move Group Modal                                                  */
+/* ================================================================== */
+function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm }) {
+  const [toAcId, setToAcId] = useState(null);
+  const [toWhere, setToWhere] = useState("backlog");
+  const nowMs = Date.now();
+
+  const gWeights = groupWeights(group);
+
+  const scoreTarget = (ac, ev) => {
+    let s = 0;
+    if (ac.status === "frei" && !ac.active && !ac.backlog.length) s += 2000;
+    if (capOf(ac) === group.guests) s += 500;
+    const slot = nextSlotMs(ac, nowMs);
+    if (slot) s -= Math.round((slot - nowMs) / 60000);
+    return s;
+  };
+
+  const targets = fleet
+    .filter((ac) => ac.id !== fromAc.id && ac.status !== "aus")
+    .map((ac) => ({ ac, ev: evaluateWB(ac.wb, gWeights) }))
+    .sort((a, b) => {
+      if (a.ev.state === "ok" && b.ev.state !== "ok") return -1;
+      if (b.ev.state === "ok" && a.ev.state !== "ok") return 1;
+      return scoreTarget(b.ac, b.ev) - scoreTarget(a.ac, a.ev);
+    });
+
+  const chosen = targets.find((t) => t.ac.id === toAcId);
+  const targetFrei = chosen && chosen.ac.status === "frei" && !chosen.ac.active && !activeBlock(chosen.ac, nowMs);
+
+  const submit = () => {
+    if (!chosen || chosen.ev.state !== "ok") return;
+    const ev = chosen.ev;
+    const updatedGroup = {
+      ...group,
+      totalKg: Math.round(ev.totalW),
+      cg: ev.cg,
+      mtow: num(chosen.ac.wb.mtow),
+      cgFwd: num(chosen.ac.wb.cgFwd),
+      cgAft: num(chosen.ac.wb.cgAft),
+      unit: chosen.ac.wb.unit || "m",
+      seating: ev.seating,
+    };
+    onConfirm({
+      fromAcId: fromAc.id, fromWhere, groupId: group.id,
+      toAcId: chosen.ac.id, toWhere, group: updatedGroup,
+    });
+  };
+
+  const reason = (st) => ({ cap: "zu groß", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
+
+  return (
+    <Modal onClose={onClose} title={`Gruppe verschieben · ${fromAc.reg} → ?`} wide accent="#8B7CF6">
+      <div className="rb-form">
+        <p className="rb-hint" style={{ marginTop: 0 }}>
+          Gruppe: {group.name || group.label || "–"}{group.ticket && <> · #{group.ticket}</>} · {group.guests} {group.guests===1?"Gast":"Gäste"} · {group.totalKg} kg
+        </p>
+        <div className="rb-field">
+          <label>Ziel-Flieger auswählen</label>
+          <div className="rb-ac-list">
+            {targets.map(({ ac, ev }, idx) => {
+              const ok = ev.state === "ok";
+              const slot = nextSlotMs(ac, nowMs);
+              const slotFree = ac.status === "frei" && !ac.backlog.length && !activeBlock(ac, nowMs);
+              const isTop = ok && idx === targets.findIndex((t) => t.ev.state === "ok");
+              return (
+                <button key={ac.id} disabled={!ok}
+                  className={"rb-ac-opt" + (ac.id === toAcId ? " sel" : "") + (!ok ? " disabled" : "") + (isTop ? " top" : "")}
+                  onClick={() => ok && setToAcId(ac.id)}>
+                  {isTop && <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>}
+                  <div className="rb-ac-opt-top">
+                    <span className="rb-ac-reg">{ac.reg}</span>
+                    {ok && slot && (
+                      <span className="rb-ac-slot" style={{ color: slotFree ? STATUS.frei.color : AMBER }}>
+                        <Clock size={11} /> {slotFree ? "jetzt frei" : fmtHM(slot)}
+                      </span>
+                    )}
+                  </div>
+                  <span className="rb-ac-type">{ac.type} · {STATUS[ac.status].label.toLowerCase()} · {capOf(ac)} Plätze</span>
+                  {ok ? (
+                    <div className="rb-ac-wb">
+                      <span><Scale size={11} /> {Math.round(ev.totalW)}/{ac.wb.mtow} kg</span>
+                      <span><Gauge size={11} /> CG {ev.cg.toFixed(2)}</span>
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: 11, color: RED }}><AlertTriangle size={10} /> {reason(ev.state)}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {chosen && chosen.ev.state === "ok" && (
+          <>
+            <div className="rb-field">
+              <label>Einplanen als</label>
+              <div className="rb-seg">
+                <button className={toWhere === "briefing" ? "on" : ""} disabled={!targetFrei}
+                  onClick={() => setToWhere("briefing")} title={!targetFrei ? "Flieger nicht frei" : ""}>
+                  Direkt: Briefing
+                </button>
+                <button className={toWhere === "backlog" ? "on" : ""} onClick={() => setToWhere("backlog")}>
+                  In Backlog
+                </button>
+              </div>
+            </div>
+            <div className="rb-seating">
+              <span className="rb-seating-h">Neue Sitzverteilung · {chosen.ac.reg}</span>
+              <div className="rb-seating-rows">
+                {chosen.ev.seating.map((s, i) => <span key={i} className="rb-seat-row"><b>{s.seat}</b> ← {s.weight} kg</span>)}
+              </div>
+              <span className="rb-seating-cg">{Math.round(chosen.ev.totalW)} kg · CG {chosen.ev.cg.toFixed(2)} {chosen.ac.wb?.unit}</span>
+            </div>
+          </>
+        )}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
+        <button className="rb-go" disabled={!chosen || chosen.ev.state !== "ok"} onClick={submit}>
+          <ArrowLeftRight size={16} /> Verschieben
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/*  Detail Modal                                                      */
+/* ================================================================== */
+function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
+  onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock, onAddPassenger, onRemovePassenger, onMoveGroup }) {
+
   const s = STATUS[ac.status];
   const a = ac.active;
   const ranges = blockRanges(ac, Date.now());
+  const cap = capOf(ac);
   const [bStart, setBStart] = useState(addMin(nowHM(), 5));
   const [bEnd, setBEnd] = useState(addMin(nowHM(), 25));
   const [bReason, setBReason] = useState("");
-  const addBlk = () => { if (hmToMs(bEnd, Date.now()) > hmToMs(bStart, Date.now())) { onAddBlock({ start: bStart, end: bEnd, reason: bReason.trim() }); setBReason(""); } };
-  return (
-    <Modal onClose={onClose} title={`${ac.reg} · ${ac.type}`} accent={s.color}>
-      <div className="rb-detail-status" style={{ background: s.soft, borderColor: s.color + "55" }}>
-        <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
-        <span className="rb-cap">{capOf(ac)} {capOf(ac) === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {ac.cycleMin || 40} min</span>
-        {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length;
-          return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
-      </div>
 
-      <div className="rb-block">
-        <h4>Aktiver Flug</h4>
-        {a ? (
-          <div className="rb-active-card">
-            <div className="rb-active-head">
-              <span className="rb-grp-name">{a.label || "Gruppe"}</span>
-              <span className="rb-grp-meta">{a.guests} {a.guests === 1 ? "Gast" : "Gäste"} · {a.totalKg} kg · CG {a.cg != null ? a.cg.toFixed(2) : "–"} · {a.durationMin} min</span>
-            </div>
-            {a.seating && <div className="rb-seating-rows tight">{a.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
-            {ac.status === "luft" && a.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(a.takeoffTs)} unterwegs</div>}
-            <div className="rb-detail-actions">
-              {ac.status === "briefing" && (<><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button><button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>)}
-              {ac.status === "luft" && <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>}
-            </div>
-          </div>
-        ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
-      </div>
+  // Add passenger state
+  const [addPassFor, setAddPassFor] = useState(null); // {where:'active'|'backlog', group, groupId?}
+  // Move group state
+  const [moveFor, setMoveFor] = useState(null); // {where, group, groupId?}
 
-      <div className="rb-block">
-        <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4><button className="rb-mini" onClick={onAdd}><Plus size={14} /> Buchung</button></div>
-        {ac.backlog.length === 0 && <div className="rb-empty2">Keine wartenden Gruppen.</div>}
-        {ac.backlog.map((g) => (
-          <div key={g.id} className="rb-bl-row">
-            <div className="rb-bl-info"><span className="rb-grp-name">{g.label || "Gruppe"}</span><span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span></div>
-            <div className="rb-bl-act">
-              <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>
-              <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="rb-block">
-        <h4>Sperrzeiten</h4>
-        {ranges.length === 0 && <div className="rb-empty2">Keine Sperrzeiten. Flieger ist nach Umlauf-Logik verfügbar.</div>}
-        {ranges.map((b) => {
-          const isNow = Date.now() >= b.s && Date.now() < b.e;
-          return (
-            <div key={b.id} className="rb-bl-row" style={isNow ? { borderColor: RED + "66" } : undefined}>
-              <div className="rb-bl-info">
-                <span className="rb-grp-name" style={{ color: isNow ? RED : undefined }}>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</span>
-                <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
-              </div>
-              <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
-            </div>
-          );
-        })}
-        <div className="rb-blockform">
-          <input type="time" value={bStart} onChange={(e) => setBStart(e.target.value)} />
-          <span className="rb-dash">–</span>
-          <input type="time" value={bEnd} onChange={(e) => setBEnd(e.target.value)} />
-          <input className="rb-block-reason" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Grund (z. B. Tankstopp)" />
-          <button className="rb-mini go" onClick={addBlk}><Plus size={14} /> Sperren</button>
-        </div>
-      </div>
-
-      <div className="rb-modal-foot">
-        <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>
-        <button className="rb-secondary" onClick={onClose}>Schließen</button>
-      </div>
-    </Modal>
-  );
-}
-
-/* ================================================================== */
-/*  Fleet modal (list + W&B editor)                                   */
-/* ================================================================== */
-function FleetModal({ fleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
-  const [editId, setEditId] = useState(null);
-  const editing = editId ? fleet.find((a) => a.id === editId) : null;
-
-  const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
-  const create = () => {
-    const ac = { id: uid(), reg: "D-", type: "Neuer Typ", status: "frei", active: null, backlog: [], example: false, cycleMin: 40, cycleStartTs: null, blocks: [],
-      wb: { mtow: 1000, emptyW: 700, emptyArm: 1.0, pilotW: 85, pilotArm: 0.95, fuelW: 45, fuelArm: 1.15, seats: [seat("Vorne re", 0.95)], cgFwd: 0.85, cgAft: 1.20, unit: "m" } };
-    onCreateAircraft(ac); setEditId(ac.id);
+  const addBlk = () => {
+    if (hmToMs(bEnd, Date.now()) > hmToMs(bStart, Date.now())) {
+      onAddBlock({ start: bStart, end: bEnd, reason: bReason.trim() });
+      setBReason("");
+    }
   };
-  const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
-  const reset = () => { if (confirm("Auf Beispiel-Flotte zurücksetzen? Alle Buchungen gehen verloren.")) { onReset(); setEditId(null); } };
 
-  if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
+  const handleAddPassenger = (updatedGroup) => {
+    onAddPassenger(ac.id, addPassFor.where, addPassFor.groupId, updatedGroup);
+    setAddPassFor(null);
+  };
 
-  return (
-    <Modal onClose={onClose} title="Flotte & Weight-and-Balance" wide>
-      <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen. Die Buchung filtert dann automatisch nach Gästegewicht.</p>
-      <div className="rb-fleet-list">
-        {fleet.map((a) => {
-          const ok = wbComplete(a.wb);
-          return (
-            <div key={a.id} className="rb-fleet-row">
-              <button className="rb-fleet-main" onClick={() => setEditId(a.id)}>
-                <span className="rb-fleet-reg">{a.reg}</span>
-                <span className="rb-fleet-type">{a.type} · {capOf(a)} {capOf(a) === 1 ? "Gast" : "Gäste"}</span>
-                <span className="rb-fleet-wb" style={{ color: ok ? STATUS.frei.color : AMBER }}>
-                  {ok ? <><Check size={12} /> W&B {a.wb.mtow}kg / Zul. ~{Math.round(usefulForGuests(a.wb))}kg</> : <><AlertTriangle size={12} /> W&B unvollständig</>}
-                  {a.example && <em className="rb-ex"> · Beispiel</em>}
-                </span>
-              </button>
-              <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>
-            </div>
-          );
-        })}
-      </div>
-      <div className="rb-modal-foot">
-        <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>
-        <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>
-        <button className="rb-go" onClick={onClose}>Fertig</button>
-      </div>
-    </Modal>
-  );
-}
+  const handleMoveGroup = (params) => {
+    onMoveGroup(params);
+    setMoveFor(null);
+    onClose();
+  };
 
-function WBEditor({ ac, onCancel, onSave }) {
-  const [d, setD] = useState(JSON.parse(JSON.stringify(ac)));
-  const set = (k, v) => setD({ ...d, [k]: v });
-  const setW = (k, v) => setD({ ...d, wb: { ...d.wb, [k]: v } });
-  const setSeat = (i, k, v) => { const seats = d.wb.seats.map((s, j) => (j === i ? { ...s, [k]: v } : s)); setD({ ...d, wb: { ...d.wb, seats } }); };
-  const addSeat = () => setD({ ...d, wb: { ...d.wb, seats: [...d.wb.seats, seat("Sitz", 1.0)] } });
-  const delSeat = (i) => setD({ ...d, wb: { ...d.wb, seats: d.wb.seats.filter((_, j) => j !== i) } });
-
-  const norm = () => ({ ...d, example: false, cycleMin: num(d.cycleMin) || 40, wb: { ...d.wb,
-    mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
-    pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
-    cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
-    seats: d.wb.seats.map((s) => ({ ...s, arm: num(s.arm) })) } });
-
-  const useful = Math.round(usefulForGuests(d.wb));
-  const ok = wbComplete(norm().wb);
-  const unit = d.wb.unit || "m";
-
-  return (
-    <Modal onClose={onCancel} title={`W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
-      <div className="rb-form">
-        <div className="rb-split">
-          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} onChange={(e) => set("reg", e.target.value)} /></div>
-          <div className="rb-field"><label>Typ</label><input value={d.type} onChange={(e) => set("type", e.target.value)} /></div>
+  const GroupRow = ({ g, isActive, canEditPassengers }) => {
+    const passengers = groupPassengers(g);
+    const freeSeats = Math.max(0, cap - g.guests);
+    return (
+      <div>
+        <div className="rb-active-head">
+          <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
+          {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
+          <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
         </div>
-        <div className="rb-field" style={{ maxWidth: 220 }}>
-          <label>Umlaufzeit / Slot (min)</label>
-          <input type="number" min="5" value={d.cycleMin ?? 40} onChange={(e) => set("cycleMin", e.target.value)} />
-        </div>
-
-        <div className="rb-section-h"><Scale size={14} /> Massen & Hebelarme <em>(Arm in {unit}, gemäß POH-Datum)</em></div>
-        <div className="rb-grid3">
-          <Num label={`MTOW (kg)`} v={d.wb.mtow} set={(v) => setW("mtow", v)} />
-          <div />
-          <Unit v={unit} set={(v) => setW("unit", v)} />
-          <Num label="Leermasse (kg)" v={d.wb.emptyW} set={(v) => setW("emptyW", v)} />
-          <Num label={`Leer-Arm`} v={d.wb.emptyArm} set={(v) => setW("emptyArm", v)} step="0.01" />
-          <div />
-          <Num label="Pilot (kg)" v={d.wb.pilotW} set={(v) => setW("pilotW", v)} />
-          <Num label="Pilot-Arm" v={d.wb.pilotArm} set={(v) => setW("pilotArm", v)} step="0.01" />
-          <div />
-          <Num label="Sprit (kg)" v={d.wb.fuelW} set={(v) => setW("fuelW", v)} />
-          <Num label="Sprit-Arm" v={d.wb.fuelArm} set={(v) => setW("fuelArm", v)} step="0.01" />
-          <div />
-        </div>
-        <p className="rb-hint" style={{ margin: "2px 0 0" }}>Pilot + Sprit als Standard-Beladung für den Rundflugbetrieb. Freie Zuladung für Gäste: <b style={{ color: useful > 0 ? STATUS.frei.color : RED }}>~{useful} kg</b></p>
-
-        <div className="rb-section-h"><Users size={14} /> Gastsitze <em>(Anzahl = Kapazität)</em></div>
-        <div className="rb-seats-edit">
-          {d.wb.seats.map((s, i) => (
-            <div key={s.id} className="rb-seat-edit">
-              <input className="rb-seat-name" value={s.name} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
-              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
-              <button className="rb-mini danger" disabled={d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
-            </div>
-          ))}
-          <button className="rb-mini" onClick={addSeat}><Plus size={14} /> Sitz</button>
-        </div>
-
-        <div className="rb-section-h"><Gauge size={14} /> Schwerpunkt-Grenzen</div>
-        <div className="rb-split">
-          <Num label={`CG vorne (${unit})`} v={d.wb.cgFwd} set={(v) => setW("cgFwd", v)} step="0.01" />
-          <Num label={`CG hinten (${unit})`} v={d.wb.cgAft} set={(v) => setW("cgAft", v)} step="0.01" />
-        </div>
-        {!ok && <p className="rb-hint" style={{ color: AMBER }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig oder CG vorne ≥ hinten – Flieger wird beim Buchen nicht geprüft.</p>}
-      </div>
-
-      <div className="rb-modal-foot">
-        <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
-        <button className="rb-go" onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>
-      </div>
-    </Modal>
-  );
-}
-
-function Num({ label, v, set, step }) {
-  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v} onChange={(e) => set(e.target.value)} /></div>);
-}
-function Unit({ v, set }) {
-  return (<div className="rb-field"><label>Einheit Arm</label>
-    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} onClick={() => set(u)}>{u}</button>)}</div></div>);
-}
-
-/* ================================================================== */
-/*  Modal shell                                                       */
-/* ================================================================== */
-function Modal({ title, children, onClose, wide, accent }) {
-  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  return (
-    <div className="rb-backdrop" onClick={onClose}>
-      <div className={"rb-modal" + (wide ? " wide" : "")} onClick={(e) => e.stopPropagation()}>
-        <div className="rb-modal-head" style={accent ? { borderColor: accent + "55" } : undefined}><h3>{title}</h3><button className="rb-icon-btn" onClick={onClose}><X size={20} /></button></div>
-        <div className="rb-modal-scroll">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-/* ================================================================== */
-const CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
-.rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--txt3:#5E7384;
-  font-family:'Inter',system-ui,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.06),transparent 60%),var(--bg);
-  color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;}
-.rb-root *{box-sizing:border-box;}
-.rb-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100vh;color:var(--txt2);}
-.rb-header{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:16px 22px;border-bottom:1px solid var(--line);
-  background:linear-gradient(180deg,var(--panel),rgba(20,28,36,.6));position:sticky;top:0;z-index:20;backdrop-filter:blur(8px);}
-.rb-brand{display:flex;align-items:center;gap:12px;}
-.rb-brand-mark{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#22D3EE,#3B82F6);color:#06202b;box-shadow:0 4px 14px rgba(34,211,238,.3);}
-.rb-brand h1{font-family:'Oswald';font-weight:700;font-size:21px;letter-spacing:.04em;margin:0;text-transform:uppercase;}
-.rb-brand p{margin:1px 0 0;font-size:12px;color:var(--txt2);letter-spacing:.06em;}
-.rb-stats{display:flex;gap:8px;flex-wrap:wrap;margin-left:6px;}
-.rb-stat{display:flex;align-items:center;gap:8px;background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:7px 12px;}
-.rb-stat-dot{width:9px;height:9px;border-radius:50%;box-shadow:0 0 8px currentColor;}
-.rb-stat-val{font-family:'JetBrains Mono';font-weight:700;font-size:17px;line-height:1;}
-.rb-stat-lbl{font-size:11px;color:var(--txt2);letter-spacing:.03em;}
-.rb-stat-lbl em{color:var(--txt3);font-style:normal;}
-.rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;}
-.rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:'JetBrains Mono';}
-.rb-conn-lbl{letter-spacing:.02em;}
-@media (max-width:760px){ .rb-conn-lbl{display:none;} }
-.rb-icon-btn{background:var(--raised);border:1px solid var(--line);color:var(--txt2);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;cursor:pointer;transition:.15s;}
-.rb-icon-btn:hover{color:var(--txt);border-color:var(--txt3);}
-.rb-primary{display:flex;align-items:center;gap:8px;font-family:'Oswald';font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:14px;color:#06202b;cursor:pointer;background:linear-gradient(145deg,#2DD46A,#22C55E);border:none;border-radius:11px;padding:0 18px;height:42px;box-shadow:0 4px 14px rgba(45,212,106,.28);transition:.15s;}
-.rb-primary:hover{filter:brightness(1.08);}
-.rb-grid{display:grid;gap:14px;padding:18px 22px;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));}
-.rb-strip{display:flex;border:1px solid;border-radius:14px;overflow:hidden;min-height:150px;transition:.15s;}
-.rb-bay{width:8px;flex:0 0 8px;}
-.rb-strip-body{flex:1;text-align:left;background:transparent;border:none;color:inherit;cursor:pointer;padding:13px 15px;display:flex;flex-direction:column;gap:9px;min-width:0;}
-.rb-strip-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
-.rb-reg-wrap{display:flex;flex-direction:column;min-width:0;}
-.rb-reg{font-family:'Oswald';font-weight:700;font-size:25px;letter-spacing:.06em;line-height:1;}
-.rb-type{font-size:12px;color:var(--txt2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.rb-ex{color:var(--txt3);font-style:normal;}
-.rb-status-pill{font-family:'Oswald';font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#0A1015;padding:5px 10px;border-radius:7px;white-space:nowrap;flex:0 0 auto;}
-.rb-strip-mid{min-height:38px;}
-.rb-grp{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;}
-.rb-grp-name{font-weight:700;font-size:15px;}
-.rb-grp-meta{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);}
-.rb-empty{color:var(--txt3);font-size:13px;font-style:italic;padding-top:5px;}
-.rb-air{display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono';font-size:13px;color:var(--txt);margin-top:5px;}
-.rb-wbline{display:flex;align-items:center;gap:8px;margin-top:6px;}
-.rb-bar{position:relative;height:18px;background:rgba(255,255,255,.06);border-radius:6px;overflow:hidden;flex:1;}
-.rb-bar.small{height:16px;}
-.rb-bar-fill{position:absolute;left:0;top:0;bottom:0;border-radius:6px;transition:width .3s;}
-.rb-bar-label{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-family:'JetBrains Mono';font-size:11px;font-weight:700;}
-.rb-cgchip{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;flex:0 0 auto;}
-.rb-strip-foot{display:flex;align-items:center;gap:10px;margin-top:auto;}
-.rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
-.rb-slot{display:inline-flex;align-items:center;gap:4px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 8px;}
-.rb-slot em{font-style:normal;opacity:.75;}
-.rb-ac-slot{display:inline-flex;align-items:center;gap:4px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;}
-.rb-blocktag{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.4);border-radius:6px;padding:3px 7px;}
-.rb-blockform{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px;}
-.rb-blockform input[type=time]{width:auto;flex:0 0 auto;}
-.rb-block-reason{flex:1;min-width:140px;}
-.rb-dash{color:var(--txt3);}
-.rb-open-hint{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:11px;color:var(--txt3);}
-.rb-action{flex:0 0 116px;border:none;cursor:pointer;color:#0A1015;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-family:'Oswald';font-weight:700;font-size:13px;letter-spacing:.05em;text-transform:uppercase;transition:.12s;}
-.rb-action:hover{filter:brightness(1.1);}.rb-action:active{filter:brightness(.92);}
-.rb-action span{padding:0 6px;text-align:center;line-height:1.1;}
-.rb-legend{padding:10px 22px 26px;font-size:12.5px;color:var(--txt2);line-height:1.5;}
-.rb-legend u{text-decoration-color:var(--txt3);}
-.rb-backdrop{position:fixed;inset:0;background:rgba(6,10,14,.72);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px;z-index:50;}
-.rb-modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;width:100%;max-width:480px;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.5);}
-.rb-modal.wide{max-width:640px;}
-.rb-modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line);}
-.rb-modal-head h3{margin:0;font-family:'Oswald';font-weight:600;font-size:18px;letter-spacing:.03em;}
-.rb-modal-scroll{padding:18px 20px;overflow-y:auto;}
-.rb-modal-foot{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line);background:rgba(0,0,0,.15);border-radius:0 0 18px 18px;}
-.rb-form{display:flex;flex-direction:column;gap:15px;}
-.rb-field{display:flex;flex-direction:column;gap:7px;}
-.rb-field>label{font-size:12px;font-weight:600;color:var(--txt2);letter-spacing:.03em;text-transform:uppercase;}
-.rb-root input{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;outline:none;transition:.15s;width:100%;}
-.rb-root input:focus{border-color:#22D3EE;box-shadow:0 0 0 3px rgba(34,211,238,.15);}
-.rb-hint{font-size:11.5px;color:var(--txt3);line-height:1.5;margin:2px 0 0;}
-.rb-seg{display:flex;gap:8px;}
-.rb-seg.small button{padding:9px;font-size:13px;}
-.rb-seg button{flex:1;background:var(--bg);border:1px solid var(--line);color:var(--txt2);border-radius:9px;padding:11px;font-size:16px;font-weight:700;font-family:'JetBrains Mono';cursor:pointer;transition:.12s;}
-.rb-seg button.on{background:#22D3EE;border-color:#22D3EE;color:#06202b;}
-.rb-weights{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
-.rb-weights input{width:96px;}
-.rb-total{font-family:'JetBrains Mono';font-weight:700;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;}
-.rb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
-.rb-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;}
-.rb-ac-list{display:grid;grid-template-columns:1fr 1fr;gap:9px;}
-.rb-ac-opt{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 12px;text-align:left;cursor:pointer;transition:.12s;display:flex;flex-direction:column;gap:5px;color:inherit;}
-.rb-ac-opt:hover{border-color:var(--txt3);}
-.rb-ac-opt.sel{border-color:#22D3EE;box-shadow:0 0 0 2px rgba(34,211,238,.25);background:rgba(34,211,238,.06);}
-.rb-ac-opt-top{display:flex;justify-content:space-between;align-items:center;gap:6px;}
-.rb-ac-reg{font-family:'Oswald';font-weight:700;font-size:17px;letter-spacing:.04em;}
-.rb-ac-state{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;}
-.rb-ac-type{font-size:11px;color:var(--txt2);}
-.rb-ac-wb{display:flex;flex-direction:column;gap:3px;margin-top:2px;}
-.rb-ac-wb span{display:inline-flex;align-items:center;gap:5px;font-family:'JetBrains Mono';font-size:11px;color:var(--txt);}
-.rb-ac-wb em{color:var(--txt3);font-style:normal;}
-.rb-ac-busy{font-size:10.5px;color:var(--txt3);font-style:italic;}
-.rb-empty2{color:var(--txt3);font-size:13px;padding:11px;background:var(--bg);border-radius:9px;text-align:center;line-height:1.5;}
-.rb-excluded{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;}
-.rb-excluded-h{font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.04em;}
-.rb-excluded-tag{font-size:11px;font-family:'JetBrains Mono';color:var(--txt2);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;}
-.rb-excluded-tag em{color:var(--txt3);font-style:normal;margin-left:4px;}
-.rb-seating{background:rgba(34,211,238,.06);border:1px solid rgba(34,211,238,.3);border-radius:11px;padding:12px 13px;display:flex;flex-direction:column;gap:7px;}
-.rb-seating-h{font-size:11px;font-weight:700;color:#7fe9fb;text-transform:uppercase;letter-spacing:.04em;}
-.rb-seating-rows{display:flex;flex-direction:column;gap:4px;}
-.rb-seating-rows.tight{margin-top:8px;}
-.rb-seat-row{font-size:13px;color:var(--txt);}
-.rb-seat-row b{font-family:'Oswald';font-weight:600;letter-spacing:.02em;}
-.rb-seating-cg{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);}
-.rb-detail-status{display:flex;align-items:center;gap:12px;border:1px solid;border-radius:11px;padding:12px 14px;margin-bottom:16px;flex-wrap:wrap;}
-.rb-cap{font-size:12.5px;color:var(--txt2);font-family:'JetBrains Mono';}
-.rb-block{margin-bottom:18px;}
-.rb-block h4{font-family:'Oswald';font-weight:600;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--txt2);margin:0 0 9px;}
-.rb-block-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px;}
-.rb-block-head h4{margin:0;}
-.rb-active-card{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:13px;}
-.rb-active-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;}
-.rb-detail-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:11px;}
-.rb-bl-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;}
-.rb-bl-info{display:flex;flex-direction:column;gap:2px;min-width:0;}
-.rb-bl-act{display:flex;gap:7px;flex:0 0 auto;}
-.rb-mini{display:inline-flex;align-items:center;gap:4px;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;}
-.rb-mini:hover{filter:brightness(1.15);}
-.rb-mini.go{background:rgba(34,211,238,.14);border-color:rgba(34,211,238,.4);color:#7fe9fb;}
-.rb-mini.danger{color:#F0506E;border-color:rgba(240,80,110,.35);}
-.rb-mini:disabled{opacity:.4;cursor:not-allowed;}
-.rb-ghost,.rb-secondary,.rb-go{display:inline-flex;align-items:center;gap:7px;border-radius:10px;font-size:14px;font-weight:600;padding:11px 16px;cursor:pointer;font-family:'Inter';transition:.13s;border:1px solid transparent;}
-.rb-ghost{background:transparent;border-color:var(--line);color:var(--txt2);}
-.rb-ghost:hover{color:var(--txt);border-color:var(--txt3);}
-.rb-ghost.danger-text{color:#F0506E;border-color:rgba(240,80,110,.4);}
-.rb-secondary{background:var(--raised);border-color:var(--line);color:var(--txt);}
-.rb-secondary:hover{filter:brightness(1.12);}
-.rb-go{background:linear-gradient(145deg,#2DD46A,#22C55E);color:#06202b;box-shadow:0 3px 12px rgba(45,212,106,.25);}
-.rb-go:hover{filter:brightness(1.07);}
-.rb-go:disabled,.rb-secondary:disabled,.rb-ghost:disabled{opacity:.4;cursor:not-allowed;filter:none;}
-.rb-section-h{display:flex;align-items:center;gap:7px;font-family:'Oswald';font-weight:600;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:#7fe9fb;border-top:1px solid var(--line);padding-top:14px;margin-top:3px;}
-.rb-section-h em{color:var(--txt3);font-style:normal;font-family:'Inter';font-weight:400;font-size:11px;text-transform:none;letter-spacing:0;}
-.rb-seats-edit{display:flex;flex-direction:column;gap:8px;}
-.rb-seat-edit{display:flex;gap:8px;align-items:center;}
-.rb-seat-name{flex:1;}
-.rb-seat-arm{width:120px;}
-.rb-fleet-list{display:flex;flex-direction:column;gap:8px;}
-.rb-fleet-row{display:flex;align-items:center;gap:8px;}
-.rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
-.rb-fleet-main:hover{border-color:var(--txt3);}
-.rb-fleet-reg{font-family:'Oswald';font-weight:700;font-size:18px;letter-spacing:.04em;}
-.rb-fleet-type{font-size:12px;color:var(--txt2);}
-.rb-fleet-wb{display:inline-flex;align-items:center;gap:5px;font-family:'JetBrains Mono';font-size:11.5px;margin-top:2px;}
-@media (max-width:760px){
-  .rb-header{gap:12px;padding:13px 15px;}
-  .rb-stats{order:3;width:100%;}
-  .rb-grid{grid-template-columns:1fr;padding:14px 15px;}
-  .rb-ac-list,.rb-grid3{grid-template-columns:1fr;}
-  .rb-split{grid-template-columns:1fr;}
-  .rb-action{flex-basis:104px;}
-}
-`;
+        {/* Passenger list */}
+        {passengers.length > 0 && (
+          <div className="rb-pass-list">
+            {passengers.map((p, i) => (
+              <span key={p.id || i} className="rb-pass-item">
+                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}</span>
+                <span className="rb-pass-weight">{p.weight} kg</span>
+                {canEditPassengers && passengers.length > 1 && (
+        
