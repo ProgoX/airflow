@@ -127,6 +127,68 @@ IP-Tippen an den Tablets.
   nach POH, der Pilot entscheidet. CG-Hülle ist vereinfacht (konstante vordere/
   hintere Grenze), Pilot + Sprit als Standardwerte je Flieger.
 
+## Web-Hosting auf einem Server (öffentlich erreichbar)
+
+Die App läuft unverändert auf jedem Linux-Server (VPS/Cloud). Fürs öffentliche
+Web kommen zwei Dinge dazu: **HTTPS** (Reverse-Proxy) und **Zugriffsschutz**.
+
+> ⚠️ **Datenschutz (DSGVO):** Das Board speichert Gäste-Namen und -Gewichte in
+> `data/board.json`. Auf einem öffentlich erreichbaren Server sind das
+> personenbezogene Daten. Mindestens: **Passwortschutz aktivieren** (s. u.),
+> nur das Nötigste erfassen (Name optional lassen, Kürzel statt Klarname geht
+> auch) und den Stand **nach der Veranstaltung löschen** (`data/board.json`
+> entfernen oder im Board *Flotte → Zurücksetzen*). Das ist kein Rechtsrat –
+> im Zweifel kurz mit eurem Verein/Datenschutzbeauftragten abklären.
+
+### Variante A – Docker + Caddy (empfohlen, Auto-HTTPS)
+
+Voraussetzung: Server mit Docker + Docker-Compose und eine **Domain**, deren
+DNS-A-Record auf den Server zeigt.
+
+1. In `Caddyfile` die Domain eintragen (statt `rundflug.example.com`).
+2. Passwortschutz setzen (dringend empfohlen):
+   ```bash
+   docker run --rm caddy:2 caddy hash-password --plaintext 'DEINPASSWORT'
+   ```
+   Den Hash in der `Caddyfile` im `basicauth`-Block einsetzen und den Block
+   einkommentieren.
+3. Starten:
+   ```bash
+   docker compose up -d --build
+   ```
+Caddy holt automatisch ein Let's-Encrypt-Zertifikat und reicht auch die
+WebSocket-Verbindung (wss) durch. Erreichbar dann unter `https://<deine-domain>`.
+
+Updaten: Dateien austauschen → `docker compose up -d --build`. Der Stand bleibt
+im Volume `board-data` erhalten.
+
+### Variante B – ohne Docker (systemd + Reverse-Proxy)
+
+1. Projekt auf den Server, dann `npm install && npm run build`.
+2. Als Dienst starten (siehe Abschnitt 3 oben, `rundflug-board.service`,
+   Pfad/User anpassen). Der Node-Server lauscht auf `127.0.0.1:3000`.
+3. Reverse-Proxy mit TLS davorsetzen. Mit **Caddy** (eigenständig installiert)
+   reicht eine Caddyfile-Zeile `reverse_proxy localhost:3000`. Mit **nginx**
+   muss der WebSocket-Upgrade durchgereicht werden:
+   ```nginx
+   location / {
+       proxy_pass http://127.0.0.1:3000;
+       proxy_http_version 1.1;
+       proxy_set_header Upgrade $http_upgrade;
+       proxy_set_header Connection "upgrade";
+       proxy_set_header Host $host;
+   }
+   ```
+   TLS-Zertifikat z. B. via `certbot --nginx`. Passwortschutz per
+   `auth_basic` / `.htpasswd`.
+
+### Hinweis zur Internet-Abhängigkeit am Stand
+
+Ein gehosteter Server heißt: Der Stand braucht **Internet**, damit die Tablets
+das Board erreichen. Die Pi-Variante (Abschnitte 1–5) läuft dagegen komplett
+**offline** im eigenen WLAN. Beides ist kombinierbar – z. B. Server als
+Backup/Fern-Zugriff, Pi als Ausfallsicherung am Stand.
+
 ## Entwicklung (optional, am PC)
 
 ```bash

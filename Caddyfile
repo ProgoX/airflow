@@ -1,0 +1,15 @@
+# Eigene Domain eintragen (muss per DNS auf den Server zeigen):
+rundflug.example.com {
+    encode gzip
+
+    # WebSocket wird von Caddy automatisch durchgereicht (Upgrade-Handling inklusive).
+    reverse_proxy board:3000
+
+    # ── EMPFOHLEN: Passwortschutz, da Gästedaten (Namen/Gewichte) gespeichert werden ──
+    # Hash erzeugen mit:  docker run --rm caddy:2 caddy hash-password --plaintext 'DEINPASSWORT'
+    # Dann die nächsten Zeilen einkommentieren und <BCRYPT-HASH> einsetzen:
+    #
+    # basicauth {
+    #     dispatcher <BCRYPT-HASH>
+    # }
+}
