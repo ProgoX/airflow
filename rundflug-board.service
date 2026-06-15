@@ -1,17 +1,17 @@
 [Unit]
-Description=Rundflug Dispatch Board (Basis-Station)
+Description=Rundflug Dispatch Board
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Pfad ggf. anpassen, falls das Projekt woanders liegt:
-WorkingDirectory=/home/pi/rundflug-board
+# Pfad/Benutzer an deinen Server anpassen:
+WorkingDirectory=/opt/rundflug-board
 ExecStart=/usr/bin/node server/server.js
 Environment=PORT=3000
 Restart=always
 RestartSec=3
-User=pi
+User=rundflug
 
 [Install]
 WantedBy=multi-user.target

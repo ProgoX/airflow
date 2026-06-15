@@ -1,5 +1,5 @@
 /* ================================================================== *
- *  server.js  ·  Basis-Station (Raspberry Pi)
+ *  server.js  ·  Server (browserbasiertes Hosting)
  *  - liefert das gebaute Frontend (dist/) aus
  *  - hält den zentralen Stand und verteilt Änderungen per WebSocket
  *  - persistiert nach data/board.json (übersteht Neustart)
@@ -70,7 +70,7 @@ wss.on("connection", (ws) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`\n  Rundflug-Board läuft.`);
-  console.log(`  Auf dem Pi:   http://localhost:${PORT}`);
-  console.log(`  Im Netzwerk:  http://<PI-IP>:${PORT}   (Tablets im selben WLAN)\n`);
+  console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
+  console.log(`  Lokal:       http://localhost:${PORT}`);
+  console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README\n`);
 });

@@ -1,5 +1,5 @@
 /* ================================================================== *
- *  boardLogic.js  ·  geteilt zwischen Client (Browser) und Server (Pi)
+ *  boardLogic.js  ·  geteilt zwischen Browser-Client und Server
  *  Eine einzige Quelle für Seed-Flotte und Zustandsänderungen, damit
  *  beide Seiten exakt gleich rechnen. Aktionen tragen ihre IDs/Zeiten
  *  bereits mit (clientseitig erzeugt) → deterministisch.

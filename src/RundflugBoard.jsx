@@ -4,8 +4,8 @@ import { uid, seat, seedFleet, applyAction } from "./boardLogic.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
- *  Client: rendert den zentralen Stand vom Pi-Server, schickt Aktionen
- *  per WebSocket. Optimistisches Anwenden lokal, Server bestätigt.
+ *  Browser-Client: rendert den zentralen Stand vom Server, schickt
+ *  Aktionen per WebSocket. Optimistisches Anwenden lokal, Server bestätigt.
  * ================================================================== */
 
 const STATUS = {
@@ -155,7 +155,7 @@ export default function RundflugBoard() {
 
   if (!fleet) return (
     <div className="rb-root rb-loading"><style>{CSS}</style><Plane size={40} strokeWidth={1.5} />
-      <span>{connected ? "Stand wird geladen …" : "Verbinde mit Basis-Station …"}</span></div>
+      <span>{connected ? "Stand wird geladen …" : "Verbinde mit Server …"}</span></div>
   );
 
   const count = (s) => fleet.filter((a) => a.status === s).length;
@@ -179,7 +179,7 @@ export default function RundflugBoard() {
           <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} Gäste`} label="Backlog" />
         </div>
         <div className="rb-actions">
-          <span className="rb-conn" title={connected ? "Mit Basis-Station verbunden" : "Keine Verbindung zur Basis-Station"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
+          <span className="rb-conn" title={connected ? "Mit Server verbunden" : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
             {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
           </span>
           <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
