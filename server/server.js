@@ -63,4 +63,225 @@ if (!users || users.length === 0) {
   console.log("  Bitte sofort in der Benutzerverwaltung ändern!\n");
 }
 
-/* ===
+const findUser = (id) => users.find((u) => u.id === id);
+const findByName = (name) =>
+  users.find((u) => u.username.toLowerCase() === String(name || "").toLowerCase());
+const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt });
+const countAdmins = () => users.filter((u) => u.role === "admin").length;
+
+/* ================================================================== */
+/*  Sessions (im Speicher; Token im sessionStorage des Clients)       */
+/* ================================================================== */
+const SESSION_TTL = 12 * 60 * 60 * 1000; // 12 h
+const sessions = new Map(); // token -> { userId, expires }
+
+function createSession(userId) {
+  const token = randomBytes(24).toString("hex");
+  sessions.set(token, { userId, expires: Date.now() + SESSION_TTL });
+  return token;
+}
+function sessionUser(token) {
+  const s = sessions.get(token);
+  if (!s) return null;
+  if (s.expires < Date.now()) { sessions.delete(token); return null; }
+  const u = findUser(s.userId);
+  if (!u) { sessions.delete(token); return null; }
+  return u;
+}
+// gelegentliches Aufräumen abgelaufener Sessions
+setInterval(() => {
+  const now = Date.now();
+  for (const [t, s] of sessions) if (s.expires < now) sessions.delete(t);
+}, 60 * 60 * 1000).unref?.();
+
+/* ================================================================== */
+/*  Board-Zustand laden/speichern                                     */
+/* ================================================================== */
+function loadState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
+    if (Array.isArray(raw) && raw.length) return raw;
+  } catch (_) {}
+  return seedFleet();
+}
+let state = loadState();
+
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(path.dirname(DATA), { recursive: true });
+      fs.writeFileSync(DATA, JSON.stringify(state));
+    } catch (e) { console.error("Speichern fehlgeschlagen:", e.message); }
+  }, 300);
+}
+
+/* ================================================================== */
+/*  Rollen-Gating für Board-Aktionen                                  */
+/* ================================================================== */
+const ADMIN_ACTIONS = new Set(["saveAircraft", "createAircraft", "removeAircraft", "reset"]);
+function mayPerform(role, type) {
+  if (role === "viewer") return false;        // nur lesen
+  if (ADMIN_ACTIONS.has(type)) return role === "admin";
+  return role === "admin" || role === "dispatch" || role === "kasse";
+}
+
+/* ================================================================== */
+/*  HTTP / REST                                                       */
+/* ================================================================== */
+const app = express();
+app.use(express.json({ limit: "1mb" }));
+
+// Auth-Middleware: erwartet "Authorization: Bearer <token>"
+function auth(req, res, next) {
+  const h = req.headers.authorization || "";
+  const token = h.startsWith("Bearer ") ? h.slice(7) : "";
+  const u = sessionUser(token);
+  if (!u) return res.status(401).json({ error: "Nicht angemeldet" });
+  req.user = u;
+  req.token = token;
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Nur für Admins" });
+  next();
+}
+
+app.post("/api/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const u = findByName(username);
+  if (!u || !verifyPwd(password, u.passwordHash)) {
+    return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
+  }
+  const token = createSession(u.id);
+  res.json({ token, role: u.role, username: u.username, userId: u.id });
+});
+
+app.post("/api/logout", auth, (req, res) => {
+  sessions.delete(req.token);
+  res.json({ ok: true });
+});
+
+app.get("/api/users", auth, requireAdmin, (_req, res) => {
+  res.json(users.map(publicUser));
+});
+
+app.post("/api/users", auth, requireAdmin, (req, res) => {
+  const { username, password, role } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: "Name und Passwort erforderlich" });
+  if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: "Ungültige Rolle" });
+  if (findByName(username)) return res.status(400).json({ error: "Benutzername bereits vergeben" });
+  const u = {
+    id: randomBytes(8).toString("hex"),
+    username: String(username).trim(),
+    passwordHash: hashPwd(password),
+    role,
+    createdAt: new Date().toISOString(),
+  };
+  users.push(u);
+  saveUsers(users);
+  res.status(201).json(publicUser(u));
+});
+
+app.delete("/api/users/:id", auth, requireAdmin, (req, res) => {
+  const u = findUser(req.params.id);
+  if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
+  if (u.id === req.user.id) return res.status(400).json({ error: "Eigenes Konto kann nicht gelöscht werden" });
+  if (u.role === "admin" && countAdmins() <= 1) return res.status(400).json({ error: "Letzter Admin kann nicht gelöscht werden" });
+  users = users.filter((x) => x.id !== u.id);
+  saveUsers(users);
+  // Sessions des gelöschten Benutzers beenden
+  for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t);
+  res.json({ ok: true });
+});
+
+app.put("/api/users/:id/role", auth, requireAdmin, (req, res) => {
+  const { role } = req.body || {};
+  if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: "Ungültige Rolle" });
+  const u = findUser(req.params.id);
+  if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
+  if (u.role === "admin" && role !== "admin" && countAdmins() <= 1) {
+    return res.status(400).json({ error: "Letzter Admin kann nicht herabgestuft werden" });
+  }
+  u.role = role;
+  saveUsers(users);
+  res.json({ ok: true });
+});
+
+app.put("/api/users/:id/password", auth, (req, res) => {
+  const { newPassword } = req.body || {};
+  // Admin darf jedes Passwort ändern; sonst nur das eigene
+  if (req.user.role !== "admin" && req.user.id !== req.params.id) {
+    return res.status(403).json({ error: "Nicht erlaubt" });
+  }
+  if (!newPassword || String(newPassword).length < 4) {
+    return res.status(400).json({ error: "Mindestens 4 Zeichen" });
+  }
+  const u = findUser(req.params.id);
+  if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
+  u.passwordHash = hashPwd(newPassword);
+  saveUsers(users);
+  res.json({ ok: true });
+});
+
+/* ---- gebautes Frontend ausliefern ---- */
+if (fs.existsSync(DIST)) {
+  app.use(express.static(DIST));
+  app.get("*", (_req, res) => res.sendFile(path.join(DIST, "index.html")));
+} else {
+  app.get("*", (_req, res) =>
+    res.status(503).send("Frontend noch nicht gebaut. Bitte zuerst: npm run build"));
+}
+
+const server = http.createServer(app);
+
+/* ================================================================== */
+/*  WebSocket: Live-Sync mit Token-Auth                               */
+/* ================================================================== */
+const wss = new WebSocketServer({ server });
+
+function broadcast() {
+  const msg = JSON.stringify({ type: "state", fleet: state });
+  wss.clients.forEach((c) => { if (c.readyState === 1) c.send(msg); });
+}
+
+wss.on("connection", (ws, req) => {
+  let token = "";
+  try {
+    const url = new URL(req.url, "http://localhost");
+    token = url.searchParams.get("token") || "";
+  } catch (_) {}
+  const user = sessionUser(token);
+  if (!user) {
+    try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {}
+    ws.close();
+    return;
+  }
+  ws.role = user.role;
+
+  // Initialer Zustand inkl. Identität (Client setzt Rolle/Name daraus)
+  ws.send(JSON.stringify({
+    type: "state", fleet: state,
+    role: user.role, username: user.username, userId: user.id,
+  }));
+
+  ws.on("message", (data) => {
+    let action;
+    try { action = JSON.parse(data); } catch (_) { return; }
+    if (!action || typeof action.type !== "string") return;
+    // Token kann zwischenzeitlich abgelaufen sein
+    const u = sessionUser(token);
+    if (!u) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
+    if (!mayPerform(u.role, action.type)) return; // unerlaubt -> ignorieren
+    state = applyAction(state, action);
+    persist();
+    broadcast();
+  });
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
+  console.log(`  Lokal:       http://localhost:${PORT}`);
+  console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README\n`);
+});
