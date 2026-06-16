@@ -2,3 +2,7 @@ node_modules/
 dist/
 data/board.json
 *.log
+
+# Laufzeitdaten (nicht versionieren)
+data/users.json
+data/board.json
