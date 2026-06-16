@@ -65,4 +65,39 @@ export function applyAction(fleet, a) {
       return fleet.filter((ac) => ac.id !== a.acId);
     case "reset":
       return seedFleet();
-    /* ---- Passenger management ---- *
+    /* ---- Passenger management ---- */
+    case "addPassenger":
+    case "removePassenger":
+      // a: { acId, where: 'active'|'backlog', groupId?, group }
+      return map(a.acId, (ac) => {
+        if (a.where === "active") {
+          if (!ac.active) return ac;
+          return { ...ac, active: { ...ac.active, ...a.group } };
+        }
+        return { ...ac, backlog: ac.backlog.map((g) => g.id === a.groupId ? { ...g, ...a.group } : g) };
+      });
+    /* ---- Move group across aircraft ---- */
+    case "moveGroup":
+      // a: { fromAcId, fromWhere: 'active'|'backlog', groupId?, toAcId, toWhere: 'active'|'backlog', group, ts? }
+      return fleet.map((ac) => {
+        let r = { ...ac };
+        if (r.id === a.fromAcId) {
+          if (a.fromWhere === "active") {
+            r = { ...r, active: null, status: "frei", cycleStartTs: null };
+          } else {
+            r = { ...r, backlog: r.backlog.filter((g) => g.id !== a.groupId) };
+          }
+        }
+        if (r.id === a.toAcId) {
+          if (a.toWhere === "active") {
+            r = { ...r, active: a.group, status: "briefing", cycleStartTs: a.ts };
+          } else {
+            r = { ...r, backlog: [...r.backlog, a.group] };
+          }
+        }
+        return r;
+      });
+    default:
+      return fleet;
+  }
+}
