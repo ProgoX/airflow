@@ -1121,4 +1121,458 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
                 <span className="rb-pass-name">{p.name || `Gast ${i+1}`}</span>
                 <span className="rb-pass-weight">{p.weight} kg</span>
                 {canEditPassengers && passengers.length > 1 && (
-        
+                          <button className="rb-pass-del" title="Entfernen" onClick={() => {
+                    const newPassengers = passengers.filter((_, j) => j !== i);
+                    const newWeights = newPassengers.map((pp) => pp.weight);
+                    if (newPassengers.length === 0) return;
+                    const ev = evaluateWB(ac.wb, newWeights);
+                    if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
+                    const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
+                      totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating };
+                    onRemovePassenger(ac.id, isActive ? "active" : "backlog", isActive ? undefined : g.id, updatedGroup);
+                  }}><X size={11} /></button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
+        {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
+        <div className="rb-detail-actions">
+          {canBook && freeSeats > 0 && (
+            <button className="rb-mini go" onClick={() => setAddPassFor({
+              where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
+            })}>
+              <UserPlus size={14} /> Person +
+            </button>
+          )}
+          {canDispatch && (
+            <button className="rb-mini" onClick={() => setMoveFor({
+              where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
+            })}>
+              <ArrowLeftRight size={14} /> Verschieben
+            </button>
+          )}
+          {isActive && canDispatch && ac.status === "briefing" && (
+            <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
+            <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>
+          )}
+          {isActive && canDispatch && ac.status === "luft" && (
+            <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <Modal onClose={onClose} title={`${ac.reg} · ${ac.type}`} accent={s.color}>
+        <div className="rb-detail-status" style={{ background: s.soft, borderColor: s.color + "55" }}>
+          <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
+          <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {ac.cycleMin || 40} min</span>
+          {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length;
+            return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
+        </div>
+
+        <div className="rb-block">
+          <h4>Aktiver Flug</h4>
+          {a ? (
+            <div className="rb-active-card">
+              <GroupRow g={a} isActive={true} canEditPassengers={canBook} />
+            </div>
+          ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
+        </div>
+
+        <div className="rb-block">
+          <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4>
+            {canBook && <button className="rb-mini" onClick={onAdd}><Plus size={14} /> Buchung</button>}
+          </div>
+          {ac.backlog.length === 0 && <div className="rb-empty2">Keine wartenden Gruppen.</div>}
+          {ac.backlog.map((g) => (
+            <div key={g.id} className="rb-bl-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                <div className="rb-bl-info">
+                  <span className="rb-grp-name" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {g.label || g.name || "Gruppe"}
+                    {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
+                  </span>
+                  <span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span>
+                </div>
+                <div className="rb-bl-act">
+                  {canDispatch && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
+                  {canDispatch && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
+                  {!canDispatch && canBook && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
+                </div>
+              </div>
+              <GroupRow g={g} isActive={false} canEditPassengers={canBook} />
+            </div>
+          ))}
+        </div>
+
+        {canDispatch && (
+          <div className="rb-block">
+            <h4>Sperrzeiten</h4>
+            {ranges.length === 0 && <div className="rb-empty2">Keine Sperrzeiten.</div>}
+            {ranges.map((b) => {
+              const isNow = Date.now() >= b.s && Date.now() < b.e;
+              return (
+                <div key={b.id} className="rb-bl-row" style={isNow ? { borderColor: RED + "66" } : undefined}>
+                  <div className="rb-bl-info">
+                    <span className="rb-grp-name" style={{ color: isNow ? RED : undefined }}>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</span>
+                    <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
+                  </div>
+                  <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
+                </div>
+              );
+            })}
+            <div className="rb-blockform">
+              <input type="time" value={bStart} onChange={(e) => setBStart(e.target.value)} />
+              <span className="rb-dash">–</span>
+              <input type="time" value={bEnd} onChange={(e) => setBEnd(e.target.value)} />
+              <input className="rb-block-reason" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Grund (z. B. Tankstopp)" />
+              <button className="rb-mini go" onClick={addBlk}><Plus size={14} /> Sperren</button>
+            </div>
+          </div>
+        )}
+
+        <div className="rb-modal-foot">
+          {canDispatch && <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>}
+          <button className="rb-secondary" onClick={onClose}>Schließen</button>
+        </div>
+      </Modal>
+
+      {addPassFor && (
+        <AddPassengerModal ac={ac} group={addPassFor.group} where={addPassFor.where} groupId={addPassFor.groupId}
+          onClose={() => setAddPassFor(null)} onConfirm={handleAddPassenger} />
+      )}
+      {moveFor && (
+        <MoveGroupModal fromAc={ac} group={moveFor.group} fromWhere={moveFor.where} fleet={fleet}
+          onClose={() => setMoveFor(null)} onConfirm={handleMoveGroup} />
+      )}
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  Fleet Modal + W&B Editor                                          */
+/* ================================================================== */
+function FleetModal({ fleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+  const [editId, setEditId] = useState(null);
+  const editing = editId ? fleet.find((a) => a.id === editId) : null;
+
+  const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
+  const create = () => {
+    const ac = { id: uid(), reg: "D-", type: "Neuer Typ", status: "frei", active: null, backlog: [], example: false, cycleMin: 40, cycleStartTs: null, blocks: [],
+      wb: { mtow: 1000, emptyW: 700, emptyArm: 1.0, pilotW: 85, pilotArm: 0.95, fuelW: 45, fuelArm: 1.15, seats: [seat("Vorne re", 0.95)], cgFwd: 0.85, cgAft: 1.20, unit: "m" } };
+    onCreateAircraft(ac); setEditId(ac.id);
+  };
+  const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
+  const reset = () => { if (confirm("Auf Beispiel-Flotte zurücksetzen? Alle Buchungen gehen verloren.")) { onReset(); setEditId(null); } };
+
+  if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
+
+  return (
+    <Modal onClose={onClose} title="Flotte & Weight-and-Balance" wide>
+      <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
+      <div className="rb-fleet-list">
+        {fleet.map((a) => {
+          const ok = wbComplete(a.wb);
+          return (
+            <div key={a.id} className="rb-fleet-row">
+              <button className="rb-fleet-main" onClick={() => setEditId(a.id)}>
+                <span className="rb-fleet-reg">{a.reg}</span>
+                <span className="rb-fleet-type">{a.type} · {capOf(a)} {capOf(a) === 1 ? "Gast" : "Gäste"}</span>
+                <span className="rb-fleet-wb" style={{ color: ok ? STATUS.frei.color : AMBER }}>
+                  {ok ? <><Check size={12} /> W&B {a.wb.mtow}kg / Zul. ~{Math.round(usefulForGuests(a.wb))}kg</> : <><AlertTriangle size={12} /> W&B unvollständig</>}
+                  {a.example && <em className="rb-ex"> · Beispiel</em>}
+                </span>
+              </button>
+              <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>
+            </div>
+          );
+        })}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>
+        <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>
+        <button className="rb-go" onClick={onClose}>Fertig</button>
+      </div>
+    </Modal>
+  );
+}
+
+function WBEditor({ ac, onCancel, onSave }) {
+  const [d, setD] = useState(JSON.parse(JSON.stringify(ac)));
+  const set = (k, v) => setD({ ...d, [k]: v });
+  const setW = (k, v) => setD({ ...d, wb: { ...d.wb, [k]: v } });
+  const setSeat = (i, k, v) => { const seats = d.wb.seats.map((s, j) => (j === i ? { ...s, [k]: v } : s)); setD({ ...d, wb: { ...d.wb, seats } }); };
+  const addSeat = () => setD({ ...d, wb: { ...d.wb, seats: [...d.wb.seats, seat("Sitz", 1.0)] } });
+  const delSeat = (i) => setD({ ...d, wb: { ...d.wb, seats: d.wb.seats.filter((_, j) => j !== i) } });
+
+  const norm = () => ({ ...d, example: false, cycleMin: num(d.cycleMin) || 40, wb: { ...d.wb,
+    mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
+    pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
+    cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
+    seats: d.wb.seats.map((s) => ({ ...s, arm: num(s.arm) })) } });
+
+  const useful = Math.round(usefulForGuests(d.wb));
+  const ok = wbComplete(norm().wb);
+  const unit = d.wb.unit || "m";
+
+  return (
+    <Modal onClose={onCancel} title={`W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
+      <div className="rb-form">
+        <div className="rb-split">
+          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} onChange={(e) => set("reg", e.target.value)} /></div>
+          <div className="rb-field"><label>Typ</label><input value={d.type} onChange={(e) => set("type", e.target.value)} /></div>
+        </div>
+        <div className="rb-field" style={{ maxWidth: 220 }}>
+          <label>Umlaufzeit / Slot (min)</label>
+          <input type="number" min="5" value={d.cycleMin ?? 40} onChange={(e) => set("cycleMin", e.target.value)} />
+        </div>
+        <div className="rb-section-h"><Scale size={14} /> Massen & Hebelarme <em>(Arm in {unit})</em></div>
+        <div className="rb-grid3">
+          <Num label="MTOW (kg)" v={d.wb.mtow} set={(v) => setW("mtow", v)} />
+          <div />
+          <Unit v={unit} set={(v) => setW("unit", v)} />
+          <Num label="Leermasse (kg)" v={d.wb.emptyW} set={(v) => setW("emptyW", v)} />
+          <Num label="Leer-Arm" v={d.wb.emptyArm} set={(v) => setW("emptyArm", v)} step="0.01" />
+          <div />
+          <Num label="Pilot (kg)" v={d.wb.pilotW} set={(v) => setW("pilotW", v)} />
+          <Num label="Pilot-Arm" v={d.wb.pilotArm} set={(v) => setW("pilotArm", v)} step="0.01" />
+          <div />
+          <Num label="Sprit (kg)" v={d.wb.fuelW} set={(v) => setW("fuelW", v)} />
+          <Num label="Sprit-Arm" v={d.wb.fuelArm} set={(v) => setW("fuelArm", v)} step="0.01" />
+          <div />
+        </div>
+        <p className="rb-hint" style={{ margin: "2px 0 0" }}>Freie Zuladung für Gäste: <b style={{ color: useful > 0 ? STATUS.frei.color : RED }}>~{useful} kg</b></p>
+        <div className="rb-section-h"><Users size={14} /> Gastsitze</div>
+        <div className="rb-seats-edit">
+          {d.wb.seats.map((s, i) => (
+            <div key={s.id} className="rb-seat-edit">
+              <input className="rb-seat-name" value={s.name} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
+              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
+              <button className="rb-mini danger" disabled={d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
+            </div>
+          ))}
+          <button className="rb-mini" onClick={addSeat}><Plus size={14} /> Sitz</button>
+        </div>
+        <div className="rb-section-h"><Gauge size={14} /> Schwerpunkt-Grenzen</div>
+        <div className="rb-split">
+          <Num label={`CG vorne (${unit})`} v={d.wb.cgFwd} set={(v) => setW("cgFwd", v)} step="0.01" />
+          <Num label={`CG hinten (${unit})`} v={d.wb.cgAft} set={(v) => setW("cgAft", v)} step="0.01" />
+        </div>
+        {!ok && <p className="rb-hint" style={{ color: AMBER }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig.</p>}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
+        <button className="rb-go" onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>
+      </div>
+    </Modal>
+  );
+}
+
+function Num({ label, v, set, step }) {
+  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v} onChange={(e) => set(e.target.value)} /></div>);
+}
+function Unit({ v, set }) {
+  return (<div className="rb-field"><label>Einheit Arm</label>
+    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} onClick={() => set(u)}>{u}</button>)}</div></div>);
+}
+
+/* ================================================================== */
+/*  Modal Shell                                                       */
+/* ================================================================== */
+function Modal({ title, children, onClose, wide, accent }) {
+  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  return (
+    <div className="rb-backdrop" onClick={onClose}>
+      <div className={"rb-modal" + (wide ? " wide" : "")} onClick={(e) => e.stopPropagation()}>
+        <div className="rb-modal-head" style={accent ? { borderColor: accent + "55" } : undefined}><h3>{title}</h3><button className="rb-icon-btn" onClick={onClose}><X size={20} /></button></div>
+        <div className="rb-modal-scroll">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
+.rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--txt3:#5E7384;
+  font-family:'Inter',system-ui,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.06),transparent 60%),var(--bg);
+  color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;}
+.rb-root *{box-sizing:border-box;}
+.rb-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100vh;color:var(--txt2);}
+.rb-login-bg{display:flex;align-items:center;justify-content:center;padding:20px;}
+.rb-login-card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:36px 32px;box-shadow:0 24px 70px rgba(0,0,0,.5);}
+.rb-login-brand{display:flex;flex-direction:column;align-items:center;margin-bottom:28px;text-align:center;}
+.rb-login-form{display:flex;flex-direction:column;gap:14px;}
+.rb-login-error{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.3);border-radius:8px;padding:9px 11px;}
+.rb-header{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:16px 22px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,var(--panel),rgba(20,28,36,.6));position:sticky;top:0;z-index:20;backdrop-filter:blur(8px);}
+.rb-brand{display:flex;align-items:center;gap:12px;}
+.rb-brand-mark{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#22D3EE,#3B82F6);color:#06202b;box-shadow:0 4px 14px rgba(34,211,238,.3);}
+.rb-brand h1{font-family:'Oswald';font-weight:700;font-size:21px;letter-spacing:.04em;margin:0;text-transform:uppercase;}
+.rb-brand p{margin:1px 0 0;font-size:12px;color:var(--txt2);letter-spacing:.06em;}
+.rb-stats{display:flex;gap:8px;flex-wrap:wrap;margin-left:6px;}
+.rb-stat{display:flex;align-items:center;gap:8px;background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:7px 12px;}
+.rb-stat-dot{width:9px;height:9px;border-radius:50%;box-shadow:0 0 8px currentColor;}
+.rb-stat-val{font-family:'JetBrains Mono';font-weight:700;font-size:17px;line-height:1;}
+.rb-stat-lbl{font-size:11px;color:var(--txt2);letter-spacing:.03em;}
+.rb-stat-lbl em{color:var(--txt3);font-style:normal;}
+.rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;}
+.rb-clock{font-family:'JetBrains Mono';font-weight:700;font-size:16px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:9px;padding:8px 13px;letter-spacing:.06em;}
+.rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:'JetBrains Mono';}
+.rb-conn-lbl{letter-spacing:.02em;}
+.rb-role-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:'JetBrains Mono';}
+@media (max-width:760px){ .rb-conn-lbl{display:none;} .rb-role-chip{display:none;} }
+.rb-icon-btn{background:var(--raised);border:1px solid var(--line);color:var(--txt2);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;cursor:pointer;transition:.15s;}
+.rb-icon-btn:hover{color:var(--txt);border-color:var(--txt3);}
+.rb-primary{display:flex;align-items:center;gap:8px;font-family:'Oswald';font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:14px;color:#06202b;cursor:pointer;background:linear-gradient(145deg,#2DD46A,#22C55E);border:none;border-radius:11px;padding:0 18px;height:42px;box-shadow:0 4px 14px rgba(45,212,106,.28);transition:.15s;}
+.rb-primary:hover{filter:brightness(1.08);}
+.rb-grid{display:grid;gap:14px;padding:18px 22px;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));}
+.rb-strip{display:flex;border:1px solid;border-radius:14px;overflow:hidden;min-height:150px;transition:.15s;}
+.rb-bay{width:8px;flex:0 0 8px;}
+.rb-strip-body{flex:1;text-align:left;background:transparent;border:none;color:inherit;cursor:pointer;padding:13px 15px;display:flex;flex-direction:column;gap:9px;min-width:0;}
+.rb-strip-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
+.rb-reg-wrap{display:flex;flex-direction:column;min-width:0;}
+.rb-reg{font-family:'Oswald';font-weight:700;font-size:25px;letter-spacing:.06em;line-height:1;}
+.rb-type{font-size:12px;color:var(--txt2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rb-ex{color:var(--txt3);font-style:normal;}
+.rb-status-pill{font-family:'Oswald';font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#0A1015;padding:5px 10px;border-radius:7px;white-space:nowrap;flex:0 0 auto;}
+.rb-strip-mid{min-height:38px;}
+.rb-grp{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;}
+.rb-grp-name{font-weight:700;font-size:15px;}
+.rb-grp-meta{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);}
+.rb-empty{color:var(--txt3);font-size:13px;font-style:italic;padding-top:5px;}
+.rb-air{display:flex;align-items:center;gap:6px;font-family:'JetBrains Mono';font-size:13px;color:var(--txt);margin-top:5px;}
+.rb-wbline{display:flex;align-items:center;gap:8px;margin-top:6px;}
+.rb-bar{position:relative;height:18px;background:rgba(255,255,255,.06);border-radius:6px;overflow:hidden;flex:1;}
+.rb-bar-fill{position:absolute;left:0;top:0;bottom:0;border-radius:6px;transition:width .3s;}
+.rb-bar-label{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-family:'JetBrains Mono';font-size:11px;font-weight:700;}
+.rb-cgchip{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;flex:0 0 auto;}
+.rb-strip-foot{display:flex;align-items:center;gap:10px;margin-top:auto;flex-wrap:wrap;}
+.rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
+.rb-slot{display:inline-flex;align-items:center;gap:4px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 8px;}
+.rb-slot em{font-style:normal;opacity:.75;}
+.rb-ac-slot{display:inline-flex;align-items:center;gap:4px;font-family:'JetBrains Mono';font-size:11px;font-weight:700;}
+.rb-blocktag{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.4);border-radius:6px;padding:3px 7px;}
+.rb-free-seats{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;margin-top:4px;}
+.rb-blockform{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px;}
+.rb-blockform input[type=time]{width:auto;flex:0 0 auto;}
+.rb-block-reason{flex:1;min-width:140px;}
+.rb-dash{color:var(--txt3);}
+.rb-open-hint{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:11px;color:var(--txt3);}
+.rb-action{flex:0 0 116px;border:none;cursor:pointer;color:#0A1015;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-family:'Oswald';font-weight:700;font-size:13px;letter-spacing:.05em;text-transform:uppercase;transition:.12s;}
+.rb-action:hover{filter:brightness(1.1);}.rb-action:active{filter:brightness(.92);}
+.rb-action span{padding:0 6px;text-align:center;line-height:1.1;}
+.rb-legend{padding:10px 22px 26px;font-size:12.5px;color:var(--txt2);line-height:1.5;}
+.rb-legend u{text-decoration-color:var(--txt3);}
+.rb-backdrop{position:fixed;inset:0;background:rgba(6,10,14,.72);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px;z-index:50;}
+.rb-modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;width:100%;max-width:480px;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.5);}
+.rb-modal.wide{max-width:640px;}
+.rb-modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line);}
+.rb-modal-head h3{margin:0;font-family:'Oswald';font-weight:600;font-size:18px;letter-spacing:.03em;}
+.rb-modal-scroll{padding:18px 20px;overflow-y:auto;}
+.rb-modal-foot{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line);background:rgba(0,0,0,.15);border-radius:0 0 18px 18px;}
+.rb-form{display:flex;flex-direction:column;gap:15px;}
+.rb-field{display:flex;flex-direction:column;gap:7px;}
+.rb-field>label{font-size:12px;font-weight:600;color:var(--txt2);letter-spacing:.03em;text-transform:uppercase;}
+.rb-root input,.rb-root select{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;outline:none;transition:.15s;width:100%;}
+.rb-root input:focus,.rb-root select:focus{border-color:#22D3EE;box-shadow:0 0 0 3px rgba(34,211,238,.15);}
+.rb-hint{font-size:11.5px;color:var(--txt3);line-height:1.5;margin:2px 0 0;}
+.rb-seg{display:flex;gap:8px;}
+.rb-seg.small button{padding:9px;font-size:13px;}
+.rb-seg button{flex:1;background:var(--bg);border:1px solid var(--line);color:var(--txt2);border-radius:9px;padding:11px;font-size:16px;font-weight:700;font-family:'JetBrains Mono';cursor:pointer;transition:.12s;}
+.rb-seg button.on{background:#22D3EE;border-color:#22D3EE;color:#06202b;}
+.rb-seg button:disabled{opacity:.4;cursor:not-allowed;}
+.rb-weights{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.rb-weights input{width:96px;}
+.rb-total{font-family:'JetBrains Mono';font-weight:700;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;}
+.rb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.rb-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;}
+.rb-ac-list{display:grid;grid-template-columns:1fr 1fr;gap:9px;}
+.rb-ac-opt{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 12px;text-align:left;cursor:pointer;transition:.12s;display:flex;flex-direction:column;gap:5px;color:inherit;position:relative;}
+.rb-ac-opt:hover{border-color:var(--txt3);}
+.rb-ac-opt.sel{border-color:#22D3EE;box-shadow:0 0 0 2px rgba(34,211,238,.25);background:rgba(34,211,238,.06);}
+.rb-ac-opt.top{border-color:#F5B544;box-shadow:0 0 0 1px rgba(245,181,68,.3);}
+.rb-ac-opt.disabled{opacity:.45;cursor:not-allowed;pointer-events:none;}
+.rb-ac-opt-top{display:flex;justify-content:space-between;align-items:center;gap:6px;}
+.rb-ac-reg{font-family:'Oswald';font-weight:700;font-size:17px;letter-spacing:.04em;}
+.rb-ac-type{font-size:11px;color:var(--txt2);}
+.rb-ac-wb{display:flex;flex-direction:column;gap:3px;margin-top:2px;}
+.rb-ac-wb span{display:inline-flex;align-items:center;gap:5px;font-family:'JetBrains Mono';font-size:11px;color:var(--txt);}
+.rb-ac-wb em{color:var(--txt3);font-style:normal;}
+.rb-ac-busy{font-size:10.5px;color:var(--txt3);font-style:italic;}
+.rb-ac-full-badge{font-size:10px;font-weight:700;color:#2DD46A;background:rgba(45,212,106,.12);border:1px solid rgba(45,212,106,.3);border-radius:5px;padding:2px 6px;align-self:flex-start;}
+.rb-recommend-badge{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;color:#F5B544;background:rgba(245,181,68,.12);border:1px solid rgba(245,181,68,.35);border-radius:5px;padding:2px 6px;margin-bottom:2px;align-self:flex-start;}
+.rb-empty2{color:var(--txt3);font-size:13px;padding:11px;background:var(--bg);border-radius:9px;text-align:center;line-height:1.5;}
+.rb-excluded{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;}
+.rb-excluded-h{font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.04em;}
+.rb-excluded-tag{font-size:11px;font-family:'JetBrains Mono';color:var(--txt2);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;}
+.rb-excluded-tag em{color:var(--txt3);font-style:normal;margin-left:4px;}
+.rb-seating{background:rgba(34,211,238,.06);border:1px solid rgba(34,211,238,.3);border-radius:11px;padding:12px 13px;display:flex;flex-direction:column;gap:7px;}
+.rb-seating-h{font-size:11px;font-weight:700;color:#7fe9fb;text-transform:uppercase;letter-spacing:.04em;}
+.rb-seating-rows{display:flex;flex-direction:column;gap:4px;}
+.rb-seating-rows.tight{margin-top:8px;}
+.rb-seat-row{font-size:13px;color:var(--txt);}
+.rb-seat-row b{font-family:'Oswald';font-weight:600;letter-spacing:.02em;}
+.rb-seating-cg{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);}
+.rb-ticket-chip{font-family:'JetBrains Mono';font-size:11px;font-weight:700;color:#22D3EE;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);border-radius:5px;padding:2px 7px;}
+.rb-detail-status{display:flex;align-items:center;gap:12px;border:1px solid;border-radius:11px;padding:12px 14px;margin-bottom:16px;flex-wrap:wrap;}
+.rb-cap{font-size:12.5px;color:var(--txt2);font-family:'JetBrains Mono';}
+.rb-block{margin-bottom:18px;}
+.rb-block h4{font-family:'Oswald';font-weight:600;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--txt2);margin:0 0 9px;}
+.rb-block-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px;}
+.rb-block-head h4{margin:0;}
+.rb-active-card{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:13px;}
+.rb-active-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;}
+.rb-detail-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:11px;}
+.rb-bl-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;}
+.rb-bl-info{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.rb-bl-act{display:flex;gap:7px;flex:0 0 auto;}
+.rb-pass-list{display:flex;flex-direction:column;gap:4px;margin:8px 0;}
+.rb-pass-item{display:flex;align-items:center;gap:8px;padding:5px 8px;background:rgba(255,255,255,.04);border-radius:7px;font-size:12.5px;}
+.rb-pass-name{flex:1;font-weight:500;}
+.rb-pass-weight{font-family:'JetBrains Mono';font-size:11.5px;color:var(--txt2);}
+.rb-pass-del{background:none;border:none;color:var(--txt3);cursor:pointer;padding:2px;line-height:1;display:flex;align-items:center;}
+.rb-pass-del:hover{color:#F0506E;}
+.rb-mini{display:inline-flex;align-items:center;gap:4px;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;}
+.rb-mini:hover{filter:brightness(1.15);}
+.rb-mini.go{background:rgba(34,211,238,.14);border-color:rgba(34,211,238,.4);color:#7fe9fb;}
+.rb-mini.danger{color:#F0506E;border-color:rgba(240,80,110,.35);}
+.rb-mini:disabled{opacity:.4;cursor:not-allowed;}
+.rb-ghost,.rb-secondary,.rb-go{display:inline-flex;align-items:center;gap:7px;border-radius:10px;font-size:14px;font-weight:600;padding:11px 16px;cursor:pointer;font-family:'Inter';transition:.13s;border:1px solid transparent;}
+.rb-ghost{background:transparent;border-color:var(--line);color:var(--txt2);}
+.rb-ghost:hover{color:var(--txt);border-color:var(--txt3);}
+.rb-ghost.danger-text{color:#F0506E;border-color:rgba(240,80,110,.4);}
+.rb-secondary{background:var(--raised);border-color:var(--line);color:var(--txt);}
+.rb-secondary:hover{filter:brightness(1.12);}
+.rb-go{background:linear-gradient(145deg,#2DD46A,#22C55E);color:#06202b;box-shadow:0 3px 12px rgba(45,212,106,.25);}
+.rb-go:hover{filter:brightness(1.07);}
+.rb-go:disabled,.rb-secondary:disabled,.rb-ghost:disabled{opacity:.4;cursor:not-allowed;filter:none;}
+.rb-section-h{display:flex;align-items:center;gap:7px;font-family:'Oswald';font-weight:600;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:#7fe9fb;border-top:1px solid var(--line);padding-top:14px;margin-top:3px;}
+.rb-section-h em{color:var(--txt3);font-style:normal;font-family:'Inter';font-weight:400;font-size:11px;text-transform:none;letter-spacing:0;}
+.rb-seats-edit{display:flex;flex-direction:column;gap:8px;}
+.rb-seat-edit{display:flex;gap:8px;align-items:center;}
+.rb-seat-name{flex:1;}
+.rb-seat-arm{width:120px;}
+.rb-fleet-list{display:flex;flex-direction:column;gap:8px;}
+.rb-fleet-row{display:flex;align-items:center;gap:8px;}
+.rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
+.rb-fleet-main:hover{border-color:var(--txt3);}
+.rb-fleet-reg{font-family:'Oswald';font-weight:700;font-size:18px;letter-spacing:.04em;}
+.rb-fleet-type{font-size:12px;color:var(--txt2);}
+.rb-fleet-wb{display:inline-flex;align-items:center;gap:5px;font-family:'JetBrains Mono';font-size:11.5px;margin-top:2px;}
+.rb-role-pill{display:inline-flex;align-items:center;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;border-radius:6px;padding:2px 8px;}
+.rb-role-select{width:auto;padding:7px 10px;font-size:12.5px;}
+@media (max-width:760px){
+  .rb-header{gap:12px;padding:13px 15px;}
+  .rb-stats{order:3;width:100%;}
+  .rb-grid{grid-template-columns:1fr;padding:14px 15px;}
+  .rb-ac-list,.rb-grid3{grid-template-columns:1fr;}
+  .rb-split{grid-template-columns:1fr;}
+  .rb-action{flex-basis:104px;}
+}
+`;
