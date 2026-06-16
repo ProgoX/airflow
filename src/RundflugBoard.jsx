@@ -531,9 +531,7 @@ export default function RundflugBoard() {
           <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
             onOpen={() => setDetailId(ac.id)}
             onPrimary={() => {
-              if (!canBook) return;
               if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefing(ac.id); return; }
-              if (ac.status === "frei") { setBookingFor(ac.id); setBooking(true); return; }
               if (!canDispatch) return;
               if (ac.status === "briefing") return takeoff(ac.id);
               if (ac.status === "luft") return land(ac.id);
@@ -549,7 +547,8 @@ export default function RundflugBoard() {
       {booking && (
         <BookingModal fleet={fleet} preselect={bookingFor} onClose={() => setBooking(false)}
           onStartNow={(id, g) => { startNow(id, g); setBooking(false); }}
-          onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }} />
+          onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
+          onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
         <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canBook={canBook}
@@ -585,14 +584,14 @@ function Strip({ ac, role, canDispatch, canBook, onOpen, onPrimary }) {
   const freeSeats = a ? Math.max(0, cap - a.guests) : 0;
   const showFreeSeats = a && freeSeats > 0 && cap >= 2;
 
-  let actionLabel = "Buchung +", ActionIcon = Plus;
+  let actionLabel = null, ActionIcon = Plus;
   if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
   else if (ac.status === "briefing") { actionLabel = "Gestartet"; ActionIcon = Plane; }
   else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
-  // Welche Aktionen erlaubt?
-  const showAction = ac.status === "frei" ? canBook : canDispatch;
+  // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
+  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canDispatch) : canDispatch);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -680,13 +679,13 @@ function Stat({ color, value, label, sub }) {
 /* ================================================================== */
 /*  Booking Modal                                                     */
 /* ================================================================== */
-function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
+function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddToGroup }) {
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
   const [ticket, setTicket] = useState("");
   const [weights, setWeights] = useState(Array(maxCap).fill(""));
-  const [acId, setAcId] = useState(null);
+  const [selKey, setSelKey] = useState(null);
   const [duration, setDuration] = useState(20);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
 
@@ -696,52 +695,84 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
   const nowMs = Date.now();
 
   /* ---- Scoring: höherer Score = bessere Empfehlung ---- */
-  const scoreAc = (ac, ev) => {
+  const scoreAc = (ac) => {
     let s = 0;
-    const ab = activeBlock(ac, nowMs);
-    if (ab) return -99999;
+    if (activeBlock(ac, nowMs)) return -99999;
     if (ac.status === "frei" && !ac.active && !ac.backlog.length) s += 2000; // sofort frei
     if (capOf(ac) === guests) s += 1000;                                     // exakter Kapazitäts-Fit
     else if (capOf(ac) < guests) return -99999;
-    // 3-Sitzer + Gruppe füllt ihn: Bonus
     if (capOf(ac) === 3 && guests === 3) s += 500;
-    // Abzug nach Wartezeit
-    const slot = nextSlotMs(ac, nowMs);
-    s -= Math.round((slot - nowMs) / 60000);
+    s -= Math.round((nextSlotMs(ac, nowMs) - nowMs) / 60000);
     return s;
   };
 
-  const evals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
-  const possible = evals
+  /* ---- NEUE Buchung: freie/Backlog-Flieger nur mit den neuen Gästen ---- */
+  const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
+  const newOpts = newEvals
     .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
-    .sort((a, b) => scoreAc(b.ac, b.ev) - scoreAc(a.ac, a.ev));
-  const excluded = evals
-    .filter((e) => e.ev.state !== "pending" && !(e.ev.state === "ok" && e.ac.status !== "aus"))
-    .map((e) => ({ ...e, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
+    .map((e) => ({ key: `new:${e.ac.id}`, kind: "new", ac: e.ac, ev: e.ev }));
 
-  useEffect(() => { if (acId && !possible.find((e) => e.ac.id === acId)) setAcId(null); }, [guests, weights.join(",")]); // eslint-disable-line
+  /* ---- DAZUBUCHEN: bestehende Buchungen mit freien Plätzen, wenn das
+         kombinierte W&B (vorhandene Gäste + neue Person(en)) passt ---- */
+  const joinOpts = [];
+  if (allWeights) {
+    for (const ac of fleet) {
+      if (ac.status === "aus") continue;
+      if (activeBlock(ac, nowMs)) continue;
+      const fillable = [];
+      if (ac.active && ac.status === "briefing") fillable.push({ where: "active", groupId: undefined, g: ac.active });
+      for (const bg of ac.backlog) fillable.push({ where: "backlog", groupId: bg.id, g: bg });
+      for (const f of fillable) {
+        const free = capOf(ac) - f.g.guests;
+        if (free < guests) continue;                       // nicht genug freie Plätze
+        const combined = [...groupWeights(f.g), ...w];
+        const ev = evaluateWB(ac.wb, combined);
+        if (ev.state === "ok")
+          joinOpts.push({ key: `join:${ac.id}:${f.where}:${f.groupId || "active"}`, kind: "join", ac, ev, group: f.g, where: f.where, groupId: f.groupId });
+      }
+    }
+  }
+
+  const scoreOpt = (o) =>
+    o.kind === "join" ? 3000 - Math.round((nextSlotMs(o.ac, nowMs) - nowMs) / 60000) : scoreAc(o.ac);
+  const options = [...joinOpts, ...newOpts].sort((a, b) => scoreOpt(b) - scoreOpt(a));
+
+  const excluded = newEvals
+    .filter((e) => e.ev.state !== "pending" && e.ev.state !== "ok")
+    .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
+
+  useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
-    const c = possible.find((e) => e.ac.id === acId);
-    if (c) setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
-  }, [acId]); // eslint-disable-line
+    const c = options.find((o) => o.key === selKey);
+    if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
+  }, [selKey]); // eslint-disable-line
 
-  const chosen = possible.find((e) => e.ac.id === acId);
-  const chosenFree = chosen && chosen.ac.status === "frei" && !chosen.ac.active && !activeBlock(chosen.ac, Date.now());
+  const chosen = options.find((o) => o.key === selKey);
+  const chosenFree = chosen && chosen.kind === "new" && chosen.ac.status === "frei" && !chosen.ac.active && !activeBlock(chosen.ac, Date.now());
 
-  const makeGroup = () => {
-    const e = chosen.ev;
+  const makeNewGroup = () => {
+    const e = chosen.ev, ac = chosen.ac;
     const passengers = w.map((wt, i) => ({ id: uid(), name: `Gast ${i + 1}`, weight: wt }));
     return {
       id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(),
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
-      mtow: num(chosen.ac.wb.mtow), cgFwd: num(chosen.ac.wb.cgFwd), cgAft: num(chosen.ac.wb.cgAft),
-      unit: chosen.ac.wb.unit || "m", seating: e.seating,
+      mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
+      unit: ac.wb.unit || "m", seating: e.seating,
       durationMin: duration, returnTime, takeoffTs: undefined,
     };
   };
+  const makeJoinGroup = () => {
+    const e = chosen.ev, g = chosen.group;
+    const exP = groupPassengers(g);
+    const newP = w.map((wt, i) => ({ id: uid(), name: `Gast ${g.guests + i + 1}`, weight: wt }));
+    const passengers = [...exP, ...newP];
+    return { ...g, guests: passengers.length, weights: passengers.map((p) => p.weight), passengers,
+      totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating };
+  };
 
   const reason = (st) => ({ cap: "Kapazität", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
+  const isJoin = chosen && chosen.kind === "join";
 
   return (
     <Modal onClose={onClose} title="Neue Buchung" wide>
@@ -761,7 +792,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
           <label>Anzahl Gäste</label>
           <div className="rb-seg">
             {Array.from({ length: maxCap }, (_, i) => i + 1).map((n) => (
-              <button key={n} className={n === guests ? "on" : ""} onClick={() => { setGuests(n); setAcId(null); }}>{n}</button>
+              <button key={n} className={n === guests ? "on" : ""} onClick={() => { setGuests(n); setSelKey(null); }}>{n}</button>
             ))}
           </div>
         </div>
@@ -778,37 +809,57 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
         </div>
 
         <div className="rb-field">
-          <label>{allWeights ? `Mögliche Flieger (${possible.length}) · Empfehlung zuerst` : "Mögliche Flieger"}</label>
-          {!allWeights && <div className="rb-empty2">Gewichte aller Gäste eingeben → Flieger werden automatisch nach Masse & Schwerpunkt gefiltert.</div>}
-          {allWeights && possible.length === 0 && <div className="rb-empty2" style={{ color: RED }}>Kein Flieger nimmt diese Beladung. Gewichte prüfen oder Gruppe aufteilen.</div>}
+          <label>{allWeights ? `Mögliche Flieger (${options.length}) · Empfehlung zuerst` : "Mögliche Flieger"}</label>
+          {!allWeights && <div className="rb-empty2">Gewichte aller Gäste eingeben → Flieger werden automatisch nach Masse & Schwerpunkt gefiltert. Auch bestehende Buchungen mit freien Plätzen erscheinen, wenn das W&B passt.</div>}
+          {allWeights && options.length === 0 && <div className="rb-empty2" style={{ color: RED }}>Kein Flieger nimmt diese Beladung. Gewichte prüfen oder Gruppe aufteilen.</div>}
           {allWeights && (
             <div className="rb-ac-list">
-              {possible.map(({ ac, ev }, idx) => {
-                const pct = wPct(ev.totalW, num(ac.wb.mtow));
-                const free = ac.status === "frei" && !ac.active;
-                const slot = nextSlotMs(ac, nowMs);
-                const min = Math.round((slot - nowMs) / 60000);
-                const ab = activeBlock(ac, nowMs);
-                const slotFree = ac.status === "frei" && !ac.backlog.length && !ab;
+              {options.map((o, idx) => {
                 const isTop = idx === 0;
+                const sel = o.key === selKey;
+                const pct = wPct(o.ev.totalW, num(o.ac.wb.mtow));
+                const slot = nextSlotMs(o.ac, nowMs);
+                const min = Math.round((slot - nowMs) / 60000);
+                const ab = activeBlock(o.ac, nowMs);
+                const slotFree = o.ac.status === "frei" && !o.ac.backlog.length && !ab;
+                if (o.kind === "join") {
+                  const g = o.group, cap = capOf(o.ac);
+                  return (
+                    <button key={o.key} className={"rb-ac-opt join" + (sel ? " sel" : "") + (isTop ? " top" : "")} onClick={() => setSelKey(o.key)}>
+                      {isTop && <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>}
+                      <div className="rb-ac-opt-top">
+                        <span className="rb-ac-reg">{o.ac.reg}</span>
+                        <span className="rb-ac-slot" style={{ color: o.where === "active" ? STATUS.briefing.color : slotFree ? STATUS.frei.color : AMBER }}>
+                          <Clock size={11} /> {o.where === "active" ? "im Briefing" : `${fmtHM(slot)} ·${min}′`}
+                        </span>
+                      </div>
+                      <span className="rb-ac-type" style={{ color: AMBER }}>
+                        <UserPlus size={11} /> dazu zu „{g.label || g.name || "Gruppe"}"{g.ticket ? ` #${g.ticket}` : ""} · {g.guests}/{cap} belegt
+                      </span>
+                      <div className="rb-ac-wb">
+                        <span><Scale size={11} /> {Math.round(o.ev.totalW)}/{o.ac.wb.mtow} kg ({Math.round(pct)}%)</span>
+                        <span><Gauge size={11} /> CG {o.ev.cg.toFixed(2)} <em>({num(o.ac.wb.cgFwd).toFixed(2)}–{num(o.ac.wb.cgAft).toFixed(2)})</em></span>
+                      </div>
+                    </button>
+                  );
+                }
+                const free = o.ac.status === "frei" && !o.ac.active;
                 return (
-                  <button key={ac.id} className={"rb-ac-opt" + (ac.id === acId ? " sel" : "") + (isTop ? " top" : "")} onClick={() => setAcId(ac.id)}>
-                    {isTop && (
-                      <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>
-                    )}
+                  <button key={o.key} className={"rb-ac-opt" + (sel ? " sel" : "") + (isTop ? " top" : "")} onClick={() => setSelKey(o.key)}>
+                    {isTop && <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>}
                     <div className="rb-ac-opt-top">
-                      <span className="rb-ac-reg">{ac.reg}</span>
+                      <span className="rb-ac-reg">{o.ac.reg}</span>
                       <span className="rb-ac-slot" style={{ color: ab ? RED : slotFree ? STATUS.frei.color : AMBER }}>
                         <Clock size={11} /> {ab ? `gesperrt bis ${fmtHM(ab.e)}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
                       </span>
                     </div>
-                    <span className="rb-ac-type">{ac.type} · {STATUS[ac.status].label.toLowerCase()} · {capOf(ac)} {capOf(ac)===1?"Platz":"Plätze"}</span>
+                    <span className="rb-ac-type">{o.ac.type} · {STATUS[o.ac.status].label.toLowerCase()} · {capOf(o.ac)} {capOf(o.ac) === 1 ? "Platz" : "Plätze"}</span>
                     <div className="rb-ac-wb">
-                      <span><Scale size={11} /> {Math.round(ev.totalW)}/{ac.wb.mtow} kg ({Math.round(pct)}%)</span>
-                      <span><Gauge size={11} /> CG {ev.cg.toFixed(2)} <em>({num(ac.wb.cgFwd).toFixed(2)}–{num(ac.wb.cgAft).toFixed(2)})</em></span>
+                      <span><Scale size={11} /> {Math.round(o.ev.totalW)}/{o.ac.wb.mtow} kg ({Math.round(pct)}%)</span>
+                      <span><Gauge size={11} /> CG {o.ev.cg.toFixed(2)} <em>({num(o.ac.wb.cgFwd).toFixed(2)}–{num(o.ac.wb.cgAft).toFixed(2)})</em></span>
                     </div>
                     {!free && <span className="rb-ac-busy">nur Backlog möglich</span>}
-                    {capOf(ac) === guests && <span className="rb-ac-full-badge">voll besetzt</span>}
+                    {capOf(o.ac) === guests && <span className="rb-ac-full-badge">voll besetzt</span>}
                   </button>
                 );
               })}
@@ -826,29 +877,39 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog }) {
 
         {chosen && (
           <div className="rb-seating">
-            <span className="rb-seating-h">Vorgeschlagene Sitzverteilung · {chosen.ac.reg}</span>
+            <span className="rb-seating-h">{isJoin ? "Sitzverteilung (inkl. bestehender Gäste)" : "Vorgeschlagene Sitzverteilung"} · {chosen.ac.reg}</span>
             <div className="rb-seating-rows">
               {chosen.ev.seating.map((s, i) => (
-                <span key={i} className="rb-seat-row"><b>{s.seat}</b> ← Gast {i + 1} ({s.weight} kg)</span>
+                <span key={i} className="rb-seat-row"><b>{s.seat}</b> ← {s.weight} kg</span>
               ))}
             </div>
             <span className="rb-seating-cg">Gesamtmasse {Math.round(chosen.ev.totalW)} kg · CG {chosen.ev.cg.toFixed(2)} {chosen.ac.wb.unit} (Reserve {chosen.ev.marginFwd.toFixed(2)} / {chosen.ev.marginAft.toFixed(2)})</span>
           </div>
         )}
 
-        <div className="rb-split">
-          <div className="rb-field"><label>Flugdauer (min)</label>
-            <input type="number" min="5" value={duration} onChange={(e) => setDuration(Number(e.target.value) || 20)} /></div>
-          <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
-            <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
-        </div>
+        {!isJoin && (
+          <div className="rb-split">
+            <div className="rb-field"><label>Flugdauer (min)</label>
+              <input type="number" min="5" value={duration} onChange={(e) => setDuration(Number(e.target.value) || 20)} /></div>
+            <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
+              <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
+          </div>
+        )}
         <p className="rb-hint">Planungshilfe – verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet.</p>
       </div>
 
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
-        <button className="rb-secondary" disabled={!chosen} onClick={() => onBacklog(acId, makeGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-        <button className="rb-go" disabled={!chosen || !chosenFree} title={chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : ""} onClick={() => onStartNow(acId, makeGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+        {isJoin ? (
+          <button className="rb-go" disabled={!chosen} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
+            <UserPlus size={16} /> {guests === 1 ? "Person dazubuchen" : "Personen dazubuchen"}
+          </button>
+        ) : (
+          <>
+            <button className="rb-secondary" disabled={!chosen} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            <button className="rb-go" disabled={!chosen || !chosenFree} title={chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : ""} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+          </>
+        )}
       </div>
     </Modal>
   );
@@ -1139,13 +1200,6 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
         {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
         {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
         <div className="rb-detail-actions">
-          {canBook && freeSeats > 0 && (
-            <button className="rb-mini go" onClick={() => setAddPassFor({
-              where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
-            })}>
-              <UserPlus size={14} /> Person +
-            </button>
-          )}
           {canDispatch && (
             <button className="rb-mini" onClick={() => setMoveFor({
               where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
@@ -1185,9 +1239,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
         </div>
 
         <div className="rb-block">
-          <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4>
-            {canBook && <button className="rb-mini" onClick={onAdd}><Plus size={14} /> Buchung</button>}
-          </div>
+          <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4></div>
           {ac.backlog.length === 0 && <div className="rb-empty2">Keine wartenden Gruppen.</div>}
           {ac.backlog.map((g) => (
             <div key={g.id} className="rb-bl-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
@@ -1398,6 +1450,8 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-ac-opt.join{border-color:#F5B54466;background:rgba(245,181,68,.06);}
+.rb-ac-opt.join.sel{border-color:#F5B544;}
 @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
 .rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--txt3:#5E7384;
   font-family:'Inter',system-ui,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.06),transparent 60%),var(--bg);
