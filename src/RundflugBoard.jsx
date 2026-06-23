@@ -591,7 +591,7 @@ export default function RundflugBoard() {
           onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
           onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} onSaveConfig={saveConfig} onImportFleet={importFleet} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
@@ -1389,8 +1389,9 @@ function BookingsView({ fleet, onOpen }) {
   );
 }
 
-function FleetModal({ fleet, cfg, onSaveConfig, onImportFleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "" });
   const [savedTexts, setSavedTexts] = useState(false);
   const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle);
@@ -1439,11 +1440,17 @@ function FleetModal({ fleet, cfg, onSaveConfig, onImportFleet, onClose, onSaveAi
     onCreateAircraft(ac); setEditId(ac.id);
   };
   const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
-  const reset = () => { if (confirm("Alles zurücksetzen? Es bleiben nur die Standardflieger (D-KEWW, D-EICC) – alle weiteren Flieger, Buchungen und Statistiken werden gelöscht.")) { onReset(); setEditId(null); } };
+  const reset = () => setConfirmReset(true);
+  const doReset = () => { onReset(); setEditId(null); setConfirmReset(false); };
 
   if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
 
+  const totalBookings = fleet.reduce((n, a) => n + (a.active ? 1 : 0) + (a.backlog ? a.backlog.length : 0), 0);
+  const totalFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
+  const totalGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
+
   return (
+    <>
     <Modal onClose={onClose} title="Flotte & Weight-and-Balance" wide>
       <div className="rb-cfg-block">
         <h4 style={{ margin: "0 0 10px" }}>Anzeige & Texte</h4>
@@ -1490,11 +1497,33 @@ function FleetModal({ fleet, cfg, onSaveConfig, onImportFleet, onClose, onSaveAi
         })}
       </div>
       <div className="rb-modal-foot">
-        <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>
+        {isAdmin && <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>}
         <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>
         <button className="rb-go" onClick={onClose}>Fertig</button>
       </div>
     </Modal>
+
+    {confirmReset && (
+      <Modal onClose={() => setConfirmReset(false)} title="Wirklich alles zurücksetzen?" accent={RED}>
+        <div className="rb-form">
+          <div className="rb-empty2" style={{ color: RED, borderColor: RED + "55" }}>
+            <AlertTriangle size={15} /> Diese Aktion kann nicht rückgängig gemacht werden.
+          </div>
+          <p className="rb-hint" style={{ marginTop: 0 }}>Folgendes wird unwiderruflich gelöscht:</p>
+          <ul className="rb-reset-list">
+            <li><b>{fleet.length}</b> Flieger werden entfernt – es bleiben nur die <b>Standardflieger D-KEWW &amp; D-EICC</b> (mit Beispiel-W&amp;B).</li>
+            <li><b>{totalBookings}</b> {totalBookings === 1 ? "Buchung" : "Buchungen"} (aktive Flüge &amp; Backlog).</li>
+            <li>Die <b>gesamte Statistik</b>: {totalFlights} {totalFlights === 1 ? "Flug" : "Flüge"} und {totalGuests} {totalGuests === 1 ? "Gast" : "Gäste"} werden auf 0 gesetzt.</li>
+          </ul>
+          <p className="rb-hint">Titel/Untertitel bleiben erhalten. Tipp: vorher per „Flotte exportieren" sichern.</p>
+        </div>
+        <div className="rb-modal-foot">
+          <button className="rb-secondary" onClick={() => setConfirmReset(false)}>Abbrechen</button>
+          <button className="rb-go" style={{ background: RED }} onClick={doReset}><RotateCcw size={16} /> Endgültig zurücksetzen</button>
+        </div>
+      </Modal>
+    )}
+    </>
   );
 }
 
@@ -1619,6 +1648,8 @@ const CSS = `
 .rb-booking-ac{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
 .rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
 .rb-io-row{display:flex;gap:8px;flex-wrap:wrap;}
+.rb-reset-list{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--txt);line-height:1.6;}
+.rb-reset-list b{font-weight:800;}
 
 .rb-ac-opt.join{border-color:#F5B54466;background:rgba(245,181,68,.06);}
 .rb-ac-opt.join.sel{border-color:#F5B544;}
