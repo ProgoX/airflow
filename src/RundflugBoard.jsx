@@ -1864,8 +1864,8 @@ const CSS = `
 .rb-weights{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
 .rb-pax-rows{display:flex;flex-direction:column;gap:7px;}
 .rb-pax-row{display:flex;gap:8px;align-items:center;}
-.rb-pax-name-in{flex:1;min-width:0;}
-.rb-pax-w-in{width:90px;flex:none;}
+.rb-pax-row .rb-pax-name-in{flex:1 1 auto;min-width:0;width:auto;}
+.rb-pax-row .rb-pax-w-in{flex:0 0 84px;width:84px;}
 .rb-kid-check{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--txt2);white-space:nowrap;cursor:pointer;}
 .rb-kid-check input{width:auto;margin:0;}
 .rb-comment{width:100%;resize:vertical;font-family:inherit;background:var(--input,#0d1620);border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--txt);}
