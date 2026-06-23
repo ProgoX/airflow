@@ -151,6 +151,7 @@ const ACTION_RIGHTS = {
   removeAircraft:  [],
   reset:           [],
   importFleet:     [],
+  endOfDay:        [],
 };
 function mayPerform(role, type) {
   if (role === "admin") return true;

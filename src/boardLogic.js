@@ -95,6 +95,13 @@ export function applyAction(fleet, a) {
       return fleet.filter((ac) => ac.id !== a.acId);
     case "reset":
       return seedFleet();
+    case "endOfDay":
+      // Tagesabschluss: Buchungen, Sperren, Statistik & Protokoll löschen,
+      // Flotte/W&B/Einstellungen aber behalten.
+      return fleet.map((ac) => ({
+        ...ac, status: "frei", active: null, backlog: [], blocks: [], cycleStartTs: null,
+        flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [],
+      }));
     case "importFleet":
       return Array.isArray(a.fleet) ? a.fleet : fleet;
     /* ---- Passenger management ---- */

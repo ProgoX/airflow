@@ -18,6 +18,13 @@ const STATUS = {
 };
 const AMBER = "#F5B544";
 const RED = "#F0506E";
+const OVERDUE_BUFFER_MIN = 5;
+const overdueMin = (ac) => {
+  if (ac.status !== "luft" || !ac.active || !ac.active.takeoffTs) return null;
+  const planned = num(ac.active.durationMin) || 20;
+  const elapsedM = (Date.now() - ac.active.takeoffTs) / 60000;
+  return elapsedM > planned + OVERDUE_BUFFER_MIN ? Math.round(elapsedM - planned) : null;
+};
 const COPYRIGHT = "Silvan Hausmann · AKAFLIEG Freiburg";
 
 /* ---- Datei-Download / Datum-Helfer ---- */
@@ -76,7 +83,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
     ${guestRows}
-    <tr><td colspan="2">Pilot</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
+    <tr><td colspan="2">Pilot${g.pilotName ? " &middot; " + esc(g.pilotName) : ""}</td><td class="num">${esc(g.pilotW != null ? num(g.pilotW) : num(wb.pilotW))} kg</td></tr>
     <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
     <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
     <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
@@ -145,19 +152,20 @@ function wbComplete(wb) {
     wb.seats.every((s) => s.arm !== "" && s.arm != null && !isNaN(Number(s.arm))) &&
     num(wb.cgFwd) < num(wb.cgAft);
 }
-function fixedLoad(wb) {
-  const w = num(wb.emptyW) + num(wb.pilotW) + num(wb.fuelW);
-  const m = num(wb.emptyW) * num(wb.emptyArm) + num(wb.pilotW) * num(wb.pilotArm) + num(wb.fuelW) * num(wb.fuelArm);
+function fixedLoad(wb, pilotW) {
+  const pw = (pilotW != null && pilotW !== "" && !isNaN(Number(pilotW))) ? num(pilotW) : num(wb.pilotW);
+  const w = num(wb.emptyW) + pw + num(wb.fuelW);
+  const m = num(wb.emptyW) * num(wb.emptyArm) + pw * num(wb.pilotArm) + num(wb.fuelW) * num(wb.fuelArm);
   return { w, m };
 }
 const usefulForGuests = (wb) => num(wb.mtow) - fixedLoad(wb).w;
 
 /* returns {state:'ok'|'cap'|'weight'|'cg'|'incomplete', totalW, cg, seating, marginFwd, marginAft} */
-function evaluateWB(wb, weights) {
+function evaluateWB(wb, weights, pilotW) {
   if (!wbComplete(wb)) return { state: "incomplete" };
   const n = weights.length;
   if (n > wb.seats.length) return { state: "cap" };
-  const base = fixedLoad(wb);
+  const base = fixedLoad(wb, pilotW);
   const totalW = base.w + weights.reduce((a, b) => a + b, 0);
   if (totalW > num(wb.mtow)) return { state: "weight", totalW };
   const idx = wb.seats.map((_, i) => i);
@@ -566,6 +574,7 @@ export default function RundflugBoard() {
   const removeAircraft = (id) => dispatch({ type: "removeAircraft", acId: id });
   const resetFleet = () => dispatch({ type: "reset" });
   const importFleet = (fl) => dispatch({ type: "importFleet", fleet: fl });
+  const endOfDay = () => dispatch({ type: "endOfDay" });
 
   const doAddPassenger = (acId, where, groupId, updatedGroup) =>
     dispatch({ type: "addPassenger", acId, where, groupId, group: updatedGroup });
@@ -607,6 +616,7 @@ export default function RundflugBoard() {
   const detail = detailId ? fleet.find((a) => a.id === detailId) : null;
   const roleMeta = ROLE_META[role] || ROLE_META.viewer;
   const totFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
+  const overdueCount = fleet.filter((a) => overdueMin(a) != null).length;
   const totGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
 
   return (
@@ -633,6 +643,9 @@ export default function RundflugBoard() {
             <span className="rb-counter-sep">·</span>
             <span><b>{totGuests}</b> Gäste</span>
           </div>
+          {overdueCount > 0 && (
+            <div className="rb-overdue-pill" title="Flüge länger als geplante Dauer in der Luft"><AlertTriangle size={14} /> {overdueCount} überfällig</div>
+          )}
         </div>
         <div className="rb-actions">
           <div className="rb-viewtoggle">
@@ -704,7 +717,7 @@ export default function RundflugBoard() {
           onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
           onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
@@ -757,7 +770,11 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
                 <span className="rb-grp-meta">{a.guests} {a.guests === 1 ? "Gast" : "Gäste"}</span>
               </div>
               {ac.status === "luft" ? (
-                <div className="rb-air"><Clock size={14} /> {a.takeoffTs ? elapsed(a.takeoffTs) : "0:00"} unterwegs</div>
+                (() => { const od = overdueMin(ac); return (
+                  <div className="rb-air" style={od ? { color: RED, fontWeight: 700 } : undefined}>
+                    <Clock size={14} /> {a.takeoffTs ? elapsed(a.takeoffTs) : "0:00"} unterwegs{od ? <span className="rb-overdue-badge"><AlertTriangle size={11} /> überfällig +{od}′</span> : null}
+                  </div>
+                ); })()
               ) : (
                 <div className="rb-wbline">
                   <div className="rb-bar">
@@ -832,6 +849,9 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const [names, setNames] = useState(Array(maxCap).fill(""));
   const [kids, setKids] = useState(Array(maxCap).fill(false));
   const [comment, setComment] = useState("");
+  const [pilotName, setPilotName] = useState("");
+  const [pilotKg, setPilotKg] = useState("");
+  const pilotW = Number(pilotKg) > 0 ? Number(pilotKg) : undefined;
   const [selKey, setSelKey] = useState(null);
   const [duration, setDuration] = useState(20);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
@@ -854,7 +874,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   };
 
   /* ---- NEUE Buchung: freie/Backlog-Flieger nur mit den neuen Gästen ---- */
-  const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
+  const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w, pilotW) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
   const newOpts = newEvals
     .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
     .map((e) => ({ key: `new:${e.ac.id}`, kind: "new", ac: e.ac, ev: e.ev }));
@@ -873,7 +893,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         const free = capOf(ac) - f.g.guests;
         if (free < guests) continue;                       // nicht genug freie Plätze
         const combined = [...groupWeights(f.g), ...w];
-        const ev = evaluateWB(ac.wb, combined);
+        const ev = evaluateWB(ac.wb, combined, f.g.pilotW);
         if (ev.state === "ok")
           joinOpts.push({ key: `join:${ac.id}:${f.where}:${f.groupId || "active"}`, kind: "join", ac, ev, group: f.g, where: f.where, groupId: f.groupId });
       }
@@ -888,7 +908,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
     .filter((e) => e.ev.state !== "pending" && e.ev.state !== "ok")
     .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
 
-  useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
+  useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(","), pilotKg]); // eslint-disable-line
   useEffect(() => {
     const c = options.find((o) => o.key === selKey);
     if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
@@ -903,6 +923,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
     const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i] }));
     return {
       id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(), createdTs: Date.now(),
+      pilotName: pilotName.trim(), pilotW,
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
@@ -966,6 +987,17 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         <div className="rb-field">
           <label>Kommentar (optional)</label>
           <textarea className="rb-comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="z. B. Geburtstag, Rollstuhl, Wunsch-Sitzplatz …" />
+        </div>
+
+        <div className="rb-split">
+          <div className="rb-field">
+            <label>Pilot (optional)</label>
+            <input value={pilotName} onChange={(e) => setPilotName(e.target.value)} placeholder="Name" />
+          </div>
+          <div className="rb-field">
+            <label>Pilotengewicht (kg, optional)</label>
+            <input type="number" inputMode="numeric" min="1" value={pilotKg} onChange={(e) => setPilotKg(e.target.value)} placeholder="leer = Standardwert" />
+          </div>
         </div>
 
         <div className="rb-field">
@@ -1091,7 +1123,7 @@ function AddPassengerModal({ ac, group, where, groupId, onClose, onConfirm }) {
     const w = Number(weight);
     if (w > 0) {
       const allW = [...existingWeights, w];
-      const ev = evaluateWB(ac.wb, allW);
+      const ev = evaluateWB(ac.wb, allW, group.pilotW);
       setResult(ev);
     } else {
       setResult(null);
@@ -1179,7 +1211,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 
   const targets = fleet
     .filter((ac) => ac.id !== fromAc.id && ac.status !== "aus")
-    .map((ac) => ({ ac, ev: evaluateWB(ac.wb, gWeights) }))
+    .map((ac) => ({ ac, ev: evaluateWB(ac.wb, gWeights, group.pilotW) }))
     .sort((a, b) => {
       if (a.ev.state === "ok" && b.ev.state !== "ok") return -1;
       if (b.ev.state === "ok" && a.ev.state !== "ok") return 1;
@@ -1335,6 +1367,8 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
         </div>
         {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
+        {(g.pilotName || g.pilotW != null) && <div className="rb-grp-pilot">Pilot: {g.pilotName || "–"}{g.pilotW != null ? ` · ${g.pilotW} kg` : ""}</div>}
+        {isActive && (() => { const od = overdueMin(ac); return od ? <div className="rb-grp-overdue"><AlertTriangle size={13} /> Überfällig: {od} min über geplanter Dauer</div> : null; })()}
         {/* Passenger list */}
         {passengers.length > 0 && (
           <div className="rb-pass-list">
@@ -1347,7 +1381,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
                     const newPassengers = passengers.filter((_, j) => j !== i);
                     const newWeights = newPassengers.map((pp) => pp.weight);
                     if (newPassengers.length === 0) return;
-                    const ev = evaluateWB(ac.wb, newWeights);
+                    const ev = evaluateWB(ac.wb, newWeights, g.pilotW);
                     if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
                     const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
                       totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating };
@@ -1528,9 +1562,11 @@ function BookingsView({ fleet, onOpen }) {
   );
 }
 
-function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmEod, setConfirmEod] = useState(false);
+  const [eodExported, setEodExported] = useState(false);
   const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "" });
   const [savedTexts, setSavedTexts] = useState(false);
   const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle);
@@ -1615,6 +1651,8 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
   const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
   const reset = () => setConfirmReset(true);
   const doReset = () => { onReset(); setEditId(null); setConfirmReset(false); };
+  const runEodExports = () => { exportFleet(); setTimeout(exportStats, 250); setTimeout(exportDetailStats, 500); setEodExported(true); };
+  const doEndOfDay = () => { onEndOfDay(); setEditId(null); setConfirmEod(false); setEodExported(false); };
 
   if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
 
@@ -1671,6 +1709,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
         })}
       </div>
       <div className="rb-modal-foot">
+        {isAdmin && <button className="rb-secondary" onClick={() => { setEodExported(false); setConfirmEod(true); }}><FileText size={15} /> Tagesabschluss</button>}
         {isAdmin && <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>}
         <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>
         <button className="rb-go" onClick={onClose}>Fertig</button>
@@ -1694,6 +1733,25 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
         <div className="rb-modal-foot">
           <button className="rb-secondary" onClick={() => setConfirmReset(false)}>Abbrechen</button>
           <button className="rb-go" style={{ background: RED }} onClick={doReset}><RotateCcw size={16} /> Endgültig zurücksetzen</button>
+        </div>
+      </Modal>
+    )}
+
+    {confirmEod && (
+      <Modal onClose={() => setConfirmEod(false)} title="Tagesabschluss" accent={AMBER}>
+        <div className="rb-form">
+          <p className="rb-hint" style={{ marginTop: 0 }}>Empfohlener Ablauf am Veranstaltungsende: <b>zuerst exportieren</b>, dann die personenbezogenen Daten löschen.</p>
+          <ol className="rb-reset-list">
+            <li>Lädt <b>Flotte</b> (JSON), <b>Statistik</b> und <b>Detailstatistik</b> (CSV) herunter.</li>
+            <li>Löscht alle <b>Buchungen</b> ({totalBookings}), <b>Sperrzeiten</b>, das <b>Flugprotokoll</b> und setzt die <b>Statistik</b> ({totalFlights} Flüge / {totalGuests} Gäste) auf 0.</li>
+          </ol>
+          <p className="rb-hint">Flieger, W&amp;B und Titel/Untertitel bleiben erhalten. Damit sind nach dem Event keine Gästedaten mehr gespeichert (DSGVO).</p>
+          {eodExported && <div className="rb-empty2" style={{ color: STATUS.frei.color, borderColor: STATUS.frei.color + "55" }}><Check size={14} /> Export ausgelöst – prüfe deinen Downloads-Ordner, dann abschließen.</div>}
+        </div>
+        <div className="rb-modal-foot">
+          <button className="rb-secondary" onClick={() => setConfirmEod(false)}>Abbrechen</button>
+          <button className="rb-secondary" onClick={runEodExports}><Download size={15} /> Exportieren</button>
+          <button className="rb-go" style={{ background: RED }} disabled={!eodExported} title={!eodExported ? "Bitte zuerst exportieren" : ""} onClick={doEndOfDay}><Trash2 size={16} /> Abschließen &amp; löschen</button>
         </div>
       </Modal>
     )}
@@ -1821,6 +1879,10 @@ const CSS = `
 .rb-booking-meta span{display:inline-flex;align-items:center;gap:4px;}
 .rb-booking-ac{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
 .rb-grp-comment{display:flex;align-items:flex-start;gap:6px;font-size:12.5px;color:var(--txt);background:rgba(245,181,68,.08);border:1px solid rgba(245,181,68,.3);border-radius:8px;padding:7px 10px;margin-top:8px;}
+.rb-grp-pilot{font-size:12.5px;color:var(--txt2);margin-top:6px;}
+.rb-grp-overdue{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:8px;padding:7px 10px;margin-top:8px;}
+.rb-overdue-badge{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:800;color:#F0506E;}
+.rb-overdue-pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#F0506E;background:rgba(240,80,110,.12);border:1px solid rgba(240,80,110,.4);border-radius:9px;padding:6px 11px;}
 .rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
 .rb-io-row{display:flex;gap:8px;flex-wrap:wrap;}
 .rb-reset-list{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--txt);line-height:1.6;}
