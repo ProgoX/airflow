@@ -575,10 +575,6 @@ export default function RundflugBoard() {
         <BookingsView fleet={fleet} onOpen={(id) => setDetailId(id)} />
       )}
 
-      <footer className="rb-legend">
-        <span><b style={{ color: STATUS.briefing.color }}>BRIEFING</b> = Gäste bei der Crew → Flieger <u>nicht</u> frei, auch wenn der Zettel unterwegs ist. · Mögliche Flieger werden bei der Buchung automatisch nach Gästegewicht (Masse + Schwerpunkt) gefiltert.</span>
-      </footer>
-
       {booking && (
         <BookingModal fleet={fleet} preselect={bookingFor} onClose={() => setBooking(false)}
           onStartNow={(id, g) => { startNow(id, g); setBooking(false); }}
