@@ -83,7 +83,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
     ${guestRows}
-    <tr><td colspan="2">Pilot${g.pilotName ? " &middot; " + esc(g.pilotName) : ""}</td><td class="num">${esc(g.pilotW != null ? num(g.pilotW) : num(wb.pilotW))} kg</td></tr>
+    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
     <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
     <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
     <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
@@ -849,9 +849,6 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const [names, setNames] = useState(Array(maxCap).fill(""));
   const [kids, setKids] = useState(Array(maxCap).fill(false));
   const [comment, setComment] = useState("");
-  const [pilotName, setPilotName] = useState("");
-  const [pilotKg, setPilotKg] = useState("");
-  const pilotW = Number(pilotKg) > 0 ? Number(pilotKg) : undefined;
   const [selKey, setSelKey] = useState(null);
   const [duration, setDuration] = useState(20);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
@@ -874,7 +871,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   };
 
   /* ---- NEUE Buchung: freie/Backlog-Flieger nur mit den neuen Gästen ---- */
-  const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w, pilotW) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
+  const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
   const newOpts = newEvals
     .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
     .map((e) => ({ key: `new:${e.ac.id}`, kind: "new", ac: e.ac, ev: e.ev }));
@@ -893,7 +890,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         const free = capOf(ac) - f.g.guests;
         if (free < guests) continue;                       // nicht genug freie Plätze
         const combined = [...groupWeights(f.g), ...w];
-        const ev = evaluateWB(ac.wb, combined, f.g.pilotW);
+        const ev = evaluateWB(ac.wb, combined);
         if (ev.state === "ok")
           joinOpts.push({ key: `join:${ac.id}:${f.where}:${f.groupId || "active"}`, kind: "join", ac, ev, group: f.g, where: f.where, groupId: f.groupId });
       }
@@ -908,7 +905,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
     .filter((e) => e.ev.state !== "pending" && e.ev.state !== "ok")
     .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
 
-  useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(","), pilotKg]); // eslint-disable-line
+  useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
     const c = options.find((o) => o.key === selKey);
     if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
@@ -923,7 +920,6 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
     const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i] }));
     return {
       id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(), createdTs: Date.now(),
-      pilotName: pilotName.trim(), pilotW,
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
@@ -989,16 +985,6 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
           <textarea className="rb-comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="z. B. Geburtstag, Rollstuhl, Wunsch-Sitzplatz …" />
         </div>
 
-        <div className="rb-split">
-          <div className="rb-field">
-            <label>Pilot (optional)</label>
-            <input value={pilotName} onChange={(e) => setPilotName(e.target.value)} placeholder="Name" />
-          </div>
-          <div className="rb-field">
-            <label>Pilotengewicht (kg, optional)</label>
-            <input type="number" inputMode="numeric" min="1" value={pilotKg} onChange={(e) => setPilotKg(e.target.value)} placeholder="leer = Standardwert" />
-          </div>
-        </div>
 
         <div className="rb-field">
           <label>{allWeights ? `Mögliche Flieger (${options.length}) · Empfehlung zuerst` : "Mögliche Flieger"}</label>
@@ -1367,7 +1353,6 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
         </div>
         {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
-        {(g.pilotName || g.pilotW != null) && <div className="rb-grp-pilot">Pilot: {g.pilotName || "–"}{g.pilotW != null ? ` · ${g.pilotW} kg` : ""}</div>}
         {isActive && (() => { const od = overdueMin(ac); return od ? <div className="rb-grp-overdue"><AlertTriangle size={13} /> Überfällig: {od} min über geplanter Dauer</div> : null; })()}
         {/* Passenger list */}
         {passengers.length > 0 && (
@@ -1425,6 +1410,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
         <div className="rb-detail-status" style={{ background: s.soft, borderColor: s.color + "55" }}>
           <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
           <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {ac.cycleMin || 40} min</span>
+          {(ac.pilotName || ac.pilotPhone) && <span className="rb-cap">Pilot: {ac.pilotName || "–"}{ac.pilotPhone ? ` · ${ac.pilotPhone}` : ""}</span>}
           {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length;
             return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
         </div>
@@ -1767,7 +1753,7 @@ function WBEditor({ ac, onCancel, onSave }) {
   const addSeat = () => setD({ ...d, wb: { ...d.wb, seats: [...d.wb.seats, seat("Sitz", 1.0)] } });
   const delSeat = (i) => setD({ ...d, wb: { ...d.wb, seats: d.wb.seats.filter((_, j) => j !== i) } });
 
-  const norm = () => ({ ...d, example: false, cycleMin: num(d.cycleMin) || 40, wb: { ...d.wb,
+  const norm = () => ({ ...d, example: false, cycleMin: num(d.cycleMin) || 40, pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
     mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
     pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
     cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
@@ -1783,6 +1769,10 @@ function WBEditor({ ac, onCancel, onSave }) {
         <div className="rb-split">
           <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} onChange={(e) => set("reg", e.target.value)} /></div>
           <div className="rb-field"><label>Typ</label><input value={d.type} onChange={(e) => set("type", e.target.value)} /></div>
+        </div>
+        <div className="rb-split">
+          <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
+          <div className="rb-field"><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></div>
         </div>
         <div className="rb-field" style={{ maxWidth: 220 }}>
           <label>Umlaufzeit / Slot (min)</label>
