@@ -458,6 +458,7 @@ export default function RundflugBoard() {
   const [cfg, setCfg] = useState(DEFAULT_CONFIG);
   const [view, setView] = useState("board"); // "board" | "bookings"
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem("rb_theme") || "dark"; } catch (_) { return "dark"; } });
+  const [presence, setPresence] = useState([]);
   useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [, setTick] = useState(0);
@@ -516,6 +517,7 @@ export default function RundflugBoard() {
             ws.close();
             return;
           }
+          if (m.type === "presence") { setPresence(m.users || []); return; }
           if (m.type === "state") {
             setFleet(m.fleet);
             if (m.config) setCfg(m.config);
@@ -617,6 +619,9 @@ export default function RundflugBoard() {
           <div className="rb-brand-mark"><Plane size={20} strokeWidth={2} /></div>
           <div><h1>{cfg.title || "Rundflug-Dispatch"}</h1><p>{cfg.subtitle || ""}</p></div>
         </div>
+        {canBook && (
+          <button className="rb-primary" onClick={() => { setBookingFor(null); setBooking(true); }}><Plus size={18} /> Neue Buchung</button>
+        )}
         <div className="rb-stats">
           <Stat color={STATUS.frei.color} value={count("frei")} label="frei" />
           <Stat color={STATUS.briefing.color} value={count("briefing")} label="Briefing" />
@@ -635,24 +640,31 @@ export default function RundflugBoard() {
             <button className={view === "bookings" ? "on" : ""} onClick={() => setView("bookings")} title="Buchungen"><ClipboardList size={15} /> Buchungen</button>
           </div>
           <LiveClock />
-          <span className="rb-conn" title={connected ? "Mit Server verbunden" : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
-            {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
+          <span className="rb-conn-wrap">
+            <span className="rb-conn" title={connected ? (role === "admin" ? "Verbunden – Liste der angemeldeten Nutzer (hover)" : "Mit Server verbunden") : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
+              {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
+            </span>
+            {role === "admin" && (
+              <div className="rb-presence-pop">
+                <div className="rb-presence-h">Verbunden ({presence.length})</div>
+                {presence.length === 0 && <div className="rb-presence-row" style={{ color: "var(--txt2)" }}>–</div>}
+                {presence.map((u, i) => { const m = ROLE_META[u.role] || ROLE_META.viewer; const Icon = m.Icon; return (
+                  <div key={i} className="rb-presence-row"><Icon size={12} style={{ color: m.color }} /> <b>{u.username}</b> <span style={{ color: "var(--txt2)" }}>· {m.label}</span></div>
+                ); })}
+              </div>
+            )}
           </span>
-          {/* Rolle-Chip + Benutzer-Menü */}
           <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
             <roleMeta.Icon size={13} />{username}
           </span>
-          {role === "admin" && (
-            <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
-          )}
-          <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
-          <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
           {canDispatch && (
             <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
           )}
-          {canBook && (
-            <button className="rb-primary" onClick={() => { setBookingFor(null); setBooking(true); }}><Plus size={18} /> Neue Buchung</button>
+          {role === "admin" && (
+            <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
+          <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
+          <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
           <button className="rb-icon-btn" title="Abmelden" onClick={logout}><LogOut size={18} /></button>
         </div>
       </header>
@@ -1842,7 +1854,12 @@ const CSS = `
 .rb-stat-lbl{font-size:11px;color:var(--txt2);letter-spacing:.03em;}
 .rb-stat-lbl em{color:var(--txt3);font-style:normal;}
 .rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;}
-.rb-clock{font-family:'JetBrains Mono';font-weight:700;font-size:16px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:9px;padding:8px 13px;letter-spacing:.06em;}
+.rb-clock{font-family:'JetBrains Mono';font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;}
+.rb-conn-wrap{position:relative;display:inline-flex;}
+.rb-presence-pop{position:absolute;top:calc(100% + 7px);right:0;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 11px;min-width:185px;box-shadow:0 14px 38px rgba(0,0,0,.45);display:none;z-index:60;}
+.rb-conn-wrap:hover .rb-presence-pop{display:block;}
+.rb-presence-h{font-size:11px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;}
+.rb-presence-row{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:3px 0;white-space:nowrap;}
 .rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:'JetBrains Mono';}
 .rb-conn-lbl{letter-spacing:.02em;}
 .rb-role-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:'JetBrains Mono';}

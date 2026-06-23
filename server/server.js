@@ -277,6 +277,18 @@ function broadcast() {
   wss.clients.forEach((c) => { if (c.readyState === 1) c.send(msg); });
 }
 
+function presenceList() {
+  const arr = [];
+  wss.clients.forEach((c) => { if (c.readyState === 1 && c._user) arr.push({ username: c._user.username, role: c._user.role }); });
+  arr.sort((a, b) => a.username.localeCompare(b.username));
+  return arr;
+}
+// Anwesenheitsliste nur an Admins senden (Datensparsamkeit)
+function broadcastPresence() {
+  const msg = JSON.stringify({ type: "presence", users: presenceList() });
+  wss.clients.forEach((c) => { if (c.readyState === 1 && c._user && c._user.role === "admin") c.send(msg); });
+}
+
 wss.on("connection", (ws, req) => {
   let token = "";
   try {
@@ -290,12 +302,15 @@ wss.on("connection", (ws, req) => {
     return;
   }
   ws.role = user.role;
+  ws._user = { username: user.username, role: user.role, userId: user.id };
 
   // Initialer Zustand inkl. Identität (Client setzt Rolle/Name daraus)
   ws.send(JSON.stringify({
     type: "state", fleet: state.fleet, config: state.config,
     role: user.role, username: user.username, userId: user.id,
   }));
+  broadcastPresence();
+  ws.on("close", () => broadcastPresence());
 
   ws.on("message", (data) => {
     let action;
