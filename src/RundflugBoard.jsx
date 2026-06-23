@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -38,8 +38,8 @@ function buildSheetHTML(ac, g, cfg) {
   const pax = groupPassengers(g);
   const seating = Array.isArray(g.seating) ? g.seating : [];
   const rows = seating.length
-    ? seating.map((x, i) => ({ seat: x.seat, name: (pax[i] && pax[i].name) || `Gast ${i + 1}`, w: x.weight }))
-    : pax.map((p, i) => ({ seat: `Sitz ${i + 1}`, name: p.name || `Gast ${i + 1}`, w: p.weight }));
+    ? seating.map((x, i) => ({ seat: x.seat, name: (pax[i] && pax[i].name) || `Gast ${i + 1}`, w: x.weight, child: !!(pax[i] && pax[i].child) }))
+    : pax.map((p, i) => ({ seat: `Sitz ${i + 1}`, name: p.name || `Gast ${i + 1}`, w: p.weight, child: !!p.child }));
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const dt = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -49,7 +49,7 @@ function buildSheetHTML(ac, g, cfg) {
   const fwd = num(wb.cgFwd), aft = num(wb.cgAft), cg = g.cg;
   const overW = total > mtow;
   const cgOk = cg != null && cg >= fwd && cg <= aft;
-  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
+  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
 <style>
 *{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0;padding:12mm;}
@@ -64,8 +64,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .card{flex:1;border:1px solid #999;border-radius:6px;padding:8px 10px;font-size:11pt;}
 .card b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:3px;}
 .ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
-.sign{margin-top:20px;display:flex;gap:30px;font-size:10pt;}
-.sign div{flex:1;border-top:1px solid #000;padding-top:4px;}
+.cmt{margin-top:12px;font-size:11pt;border:1px solid #999;border-radius:6px;padding:8px 10px;}
 @media print{ body{padding:8mm;} }
 </style></head><body>
 <div class="hd">
@@ -85,9 +84,8 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 </table>
 <div class="box">
   <div class="card"><b>Schwerpunkt (CG)</b><span class="${cgOk ? "ok" : "bad"}">${cg != null ? cg.toFixed(3) : "&ndash;"} ${esc(unit)}</span> &nbsp;<span style="color:#555;">(Grenzen ${fwd.toFixed(3)}&ndash;${aft.toFixed(3)})</span></div>
-  <div class="card"><b>Pr&uuml;fung</b><span class="${overW || !cgOk ? "bad" : "ok"}">${overW ? "&Uuml;BERGEWICHT" : !cgOk ? "CG AUSSERHALB" : "innerhalb Grenzen"}</span></div>
 </div>
-<div class="sign"><div>Pilot (Name / Unterschrift)</div><div>Freigabe / Bemerkung</div></div>
+${g.comment ? `<div class="cmt"><b>Kommentar:</b> ${esc(g.comment)}</div>` : ""}
 </body></html>`;
 }
 
@@ -814,6 +812,9 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const [label, setLabel] = useState("");
   const [ticket, setTicket] = useState("");
   const [weights, setWeights] = useState(Array(maxCap).fill(""));
+  const [names, setNames] = useState(Array(maxCap).fill(""));
+  const [kids, setKids] = useState(Array(maxCap).fill(false));
+  const [comment, setComment] = useState("");
   const [selKey, setSelKey] = useState(null);
   const [duration, setDuration] = useState(20);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
@@ -874,6 +875,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   useEffect(() => {
     const c = options.find((o) => o.key === selKey);
     if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
+    if (c && c.kind === "join") setComment((cur) => cur || c.group.comment || "");
   }, [selKey]); // eslint-disable-line
 
   const chosen = options.find((o) => o.key === selKey);
@@ -881,9 +883,9 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
 
   const makeNewGroup = () => {
     const e = chosen.ev, ac = chosen.ac;
-    const passengers = w.map((wt, i) => ({ id: uid(), name: `Gast ${i + 1}`, weight: wt }));
+    const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i] }));
     return {
-      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(),
+      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(),
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
@@ -894,9 +896,10 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const makeJoinGroup = () => {
     const e = chosen.ev, g = chosen.group;
     const exP = groupPassengers(g);
-    const newP = w.map((wt, i) => ({ id: uid(), name: `Gast ${g.guests + i + 1}`, weight: wt }));
+    const newP = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${g.guests + i + 1}`, weight: wt, child: !!kids[i] }));
     const passengers = [...exP, ...newP];
     return { ...g, guests: passengers.length, weights: passengers.map((p) => p.weight), passengers,
+      comment: comment.trim() || g.comment || "",
       totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating };
   };
 
@@ -927,14 +930,25 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         </div>
 
         <div className="rb-field">
-          <label>Gewicht je Gast (kg)</label>
-          <div className="rb-weights">
+          <label>Gäste · Gewicht (kg) erforderlich, Name optional, Kind anhaken</label>
+          <div className="rb-pax-rows">
             {Array.from({ length: guests }, (_, i) => (
-              <input key={i} type="number" inputMode="numeric" min="1" placeholder={`Gast ${i + 1}`}
-                value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
+              <div key={i} className="rb-pax-row">
+                <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} (optional)`}
+                  value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} />
+                <input className="rb-pax-w-in" type="number" inputMode="numeric" min="1" placeholder="kg"
+                  value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
+                <label className="rb-kid-check"><input type="checkbox" checked={!!kids[i]}
+                  onChange={(e) => { const a = [...kids]; a[i] = e.target.checked; setKids(a); }} /> Kind</label>
+              </div>
             ))}
             <span className="rb-total">Σ {total || 0} kg</span>
           </div>
+        </div>
+
+        <div className="rb-field">
+          <label>Kommentar (optional)</label>
+          <textarea className="rb-comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="z. B. Geburtstag, Rollstuhl, Wunsch-Sitzplatz …" />
         </div>
 
         <div className="rb-field">
@@ -1024,7 +1038,6 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
               <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
           </div>
         )}
-        <p className="rb-hint">Planungshilfe – verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet.</p>
       </div>
 
       <div className="rb-modal-foot">
@@ -1303,12 +1316,13 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
           {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
           <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
         </div>
+        {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
         {/* Passenger list */}
         {passengers.length > 0 && (
           <div className="rb-pass-list">
             {passengers.map((p, i) => (
               <span key={p.id || i} className="rb-pass-item">
-                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}</span>
+                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.child ? " · Kind" : ""}</span>
                 <span className="rb-pass-weight">{p.weight} kg</span>
                 {canEditPassengers && passengers.length > 1 && (
                           <button className="rb-pass-del" title="Entfernen" onClick={() => {
@@ -1502,9 +1516,10 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
   const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
   const exportStats = () => {
     const esc = (v) => { const x = String(v ?? ""); return /[";\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
-    const rows = [["Kennzeichen", "Typ", "Plätze", "Flüge", "Gäste"]];
-    fleet.forEach((a) => rows.push([a.reg, a.type, capOf(a), a.flights || 0, a.guestsFlown || 0]));
-    rows.push(["Gesamt", "", "", fleet.reduce((n, a) => n + (a.flights || 0), 0), fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0)]);
+    const rows = [["Kennzeichen", "Typ", "Plätze", "Flüge", "Gäste gesamt", "davon Kinder", "davon Erwachsene"]];
+    fleet.forEach((a) => { const gg = a.guestsFlown || 0, kk = a.childrenFlown || 0; rows.push([a.reg, a.type, capOf(a), a.flights || 0, gg, kk, gg - kk]); });
+    const tg = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0), tk = fleet.reduce((n, a) => n + (a.childrenFlown || 0), 0);
+    rows.push(["Gesamt", "", "", fleet.reduce((n, a) => n + (a.flights || 0), 0), tg, tk, tg - tk]);
     const csv = "\ufeff" + rows.map((r) => r.map(esc).join(";")).join("\r\n");
     downloadFile(`statistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
   };
@@ -1524,7 +1539,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
           backlog: Array.isArray(a.backlog) ? a.backlog : [],
           blocks: Array.isArray(a.blocks) ? a.blocks : [],
           cycleMin: a.cycleMin || 40, cycleStartTs: a.cycleStartTs || null,
-          flights: a.flights || 0, guestsFlown: a.guestsFlown || 0,
+          flights: a.flights || 0, guestsFlown: a.guestsFlown || 0, childrenFlown: a.childrenFlown || 0,
           example: !!a.example, wb: a.wb || {},
         }));
         if (confirm(`Flotte importieren? Die aktuelle Flotte (${fleet.length}) wird durch ${norm.length} Flieger ersetzt.`)) {
@@ -1749,6 +1764,7 @@ const CSS = `
 .rb-booking-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
 .rb-booking-meta span{display:inline-flex;align-items:center;gap:4px;}
 .rb-booking-ac{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
+.rb-grp-comment{display:flex;align-items:flex-start;gap:6px;font-size:12.5px;color:var(--txt);background:rgba(245,181,68,.08);border:1px solid rgba(245,181,68,.3);border-radius:8px;padding:7px 10px;margin-top:8px;}
 .rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
 .rb-io-row{display:flex;gap:8px;flex-wrap:wrap;}
 .rb-reset-list{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--txt);line-height:1.6;}
@@ -1846,6 +1862,13 @@ const CSS = `
 .rb-seg button.on{background:#22D3EE;border-color:#22D3EE;color:#06202b;}
 .rb-seg button:disabled{opacity:.4;cursor:not-allowed;}
 .rb-weights{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.rb-pax-rows{display:flex;flex-direction:column;gap:7px;}
+.rb-pax-row{display:flex;gap:8px;align-items:center;}
+.rb-pax-name-in{flex:1;min-width:0;}
+.rb-pax-w-in{width:90px;flex:none;}
+.rb-kid-check{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--txt2);white-space:nowrap;cursor:pointer;}
+.rb-kid-check input{width:auto;margin:0;}
+.rb-comment{width:100%;resize:vertical;font-family:inherit;background:var(--input,#0d1620);border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--txt);}
 .rb-weights input{width:96px;}
 .rb-total{font-family:'JetBrains Mono';font-weight:700;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;}
 .rb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px;}

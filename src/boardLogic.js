@@ -15,7 +15,7 @@ export const DEFAULT_FLEET = [
 ];
 
 export const seedFleet = () =>
-  DEFAULT_FLEET.map((f) => ({ id: uid(), example: true, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, ...f }));
+  DEFAULT_FLEET.map((f) => ({ id: uid(), example: true, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, ...f }));
 
 /* ------------------------------------------------------------------ *
  *  Anzeige-Konfiguration (Titel, Untertitel, Copyright) – geteilt    *
@@ -61,6 +61,7 @@ export function applyAction(fleet, a) {
         ...ac, status: "frei", active: null, cycleStartTs: null,
         flights: (ac.flights || 0) + (ac.active ? 1 : 0),
         guestsFlown: (ac.guestsFlown || 0) + (ac.active ? (ac.active.guests || 0) : 0),
+        childrenFlown: (ac.childrenFlown || 0) + (ac.active ? ((ac.active.passengers || []).filter((p) => p && p.child).length) : 0),
       }));
     case "cancelActive":
       return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...ac.backlog] : ac.backlog }));
