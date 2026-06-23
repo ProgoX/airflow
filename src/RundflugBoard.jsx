@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -30,6 +30,85 @@ function downloadFile(name, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 const todayStr = () => new Date().toISOString().slice(0, 10);
+
+/* ---- Beladeplan / Load-Sheet drucken (lokal auf dem klickenden Gerät) ---- */
+function buildSheetHTML(ac, g, cfg) {
+  const esc = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const wb = ac.wb || {};
+  const pax = groupPassengers(g);
+  const seating = Array.isArray(g.seating) ? g.seating : [];
+  const rows = seating.length
+    ? seating.map((x, i) => ({ seat: x.seat, name: (pax[i] && pax[i].name) || `Gast ${i + 1}`, w: x.weight }))
+    : pax.map((p, i) => ({ seat: `Sitz ${i + 1}`, name: p.name || `Gast ${i + 1}`, w: p.weight }));
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const dt = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const mtow = num(wb.mtow);
+  const total = g.totalKg != null ? Math.round(g.totalKg) : 0;
+  const unit = wb.unit || "m";
+  const fwd = num(wb.cgFwd), aft = num(wb.cgAft), cg = g.cg;
+  const overW = total > mtow;
+  const cgOk = cg != null && cg >= fwd && cg <= aft;
+  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
+<style>
+*{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0;padding:12mm;}
+.hd{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;}
+.reg{font-size:24pt;font-weight:800;letter-spacing:1px;} .type{font-size:11pt;color:#333;}
+.meta{font-size:10pt;text-align:right;line-height:1.5;}
+table{width:100%;border-collapse:collapse;margin:8px 0;font-size:11pt;}
+th,td{border:1px solid #999;padding:6px 8px;text-align:left;} th{background:#eee;}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
+.tot td{font-size:13pt;font-weight:800;}
+.box{display:flex;gap:10px;margin-top:10px;}
+.card{flex:1;border:1px solid #999;border-radius:6px;padding:8px 10px;font-size:11pt;}
+.card b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:3px;}
+.ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
+.sign{margin-top:20px;display:flex;gap:30px;font-size:10pt;}
+.sign div{flex:1;border-top:1px solid #000;padding-top:4px;}
+.note{margin-top:14px;font-size:8.5pt;color:#555;border-top:1px solid #ccc;padding-top:8px;}
+@media print{ body{padding:8mm;} }
+</style></head><body>
+<div class="hd">
+  <div><div class="reg">${esc(ac.reg)}</div><div class="type">${esc(ac.type)}</div></div>
+  <div class="meta"><div><b>BELADEPLAN</b></div><div>${esc(cfg && cfg.title ? cfg.title : "Rundflug-Dispatch")}</div><div>${dt}</div></div>
+</div>
+<div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
+<table>
+  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
+  <tbody>
+    ${guestRows}
+    <tr><td colspan="2">Pilot</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
+    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
+    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
+    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
+  </tbody>
+</table>
+<div class="box">
+  <div class="card"><b>Schwerpunkt (CG)</b><span class="${cgOk ? "ok" : "bad"}">${cg != null ? cg.toFixed(3) : "&ndash;"} ${esc(unit)}</span> &nbsp;<span style="color:#555;">(Grenzen ${fwd.toFixed(3)}&ndash;${aft.toFixed(3)})</span></div>
+  <div class="card"><b>Pr&uuml;fung</b><span class="${overW || !cgOk ? "bad" : "ok"}">${overW ? "&Uuml;BERGEWICHT" : !cgOk ? "CG AUSSERHALB" : "innerhalb Grenzen"}</span></div>
+</div>
+<div class="sign"><div>Pilot (Name / Unterschrift)</div><div>Freigabe / Bemerkung</div></div>
+<div class="note">Planungshilfe &ndash; verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet. CG-H&uuml;lle vereinfacht (konstante Grenzen); Pilot- und Spritmasse als Standardwerte je Flieger.</div>
+</body></html>`;
+}
+
+function printLoadSheet(ac, g, cfg) {
+  if (!ac || !g) return;
+  try {
+    const old = document.getElementById("rb-print-frame");
+    if (old) old.remove();
+    const fr = document.createElement("iframe");
+    fr.id = "rb-print-frame";
+    fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+    document.body.appendChild(fr);
+    const doc = fr.contentWindow.document;
+    doc.open(); doc.write(buildSheetHTML(ac, g, cfg)); doc.close();
+    const go = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) {} };
+    fr.contentWindow.onafterprint = () => { try { fr.remove(); } catch (_) {} };
+    setTimeout(go, 200);
+  } catch (_) {}
+}
 
 const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
@@ -453,6 +532,13 @@ export default function RundflugBoard() {
   const startNow = (id, g) => dispatch({ type: "startNow", acId: id, group: g, ts: Date.now() });
   const addBacklog = (id, g) => dispatch({ type: "addBacklog", acId: id, group: g });
   const pullToBriefing = (id, gId) => dispatch({ type: "pullToBriefing", acId: id, groupId: gId, ts: Date.now() });
+  const printForBriefing = (ac, group) => { if (ac && group) printLoadSheet(ac, group, cfg); };
+  const pullToBriefingPrint = (id, gId) => {
+    const ac = fleet.find((a) => a.id === id);
+    const grp = ac ? (gId ? ac.backlog.find((x) => x.id === gId) : ac.backlog[0]) : null;
+    pullToBriefing(id, gId);
+    printForBriefing(ac, grp);
+  };
   const takeoff = (id) => dispatch({ type: "takeoff", acId: id, ts: Date.now() });
   const land = (id) => dispatch({ type: "land", acId: id });
   const cancelActive = (id, back) => dispatch({ type: "cancelActive", acId: id, back });
@@ -563,7 +649,7 @@ export default function RundflugBoard() {
             <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
-                if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefing(ac.id); return; }
+                if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefingPrint(ac.id); return; }
                 if (!canDispatch) return;
                 if (ac.status === "briefing") return takeoff(ac.id);
                 if (ac.status === "luft") return land(ac.id);
@@ -577,7 +663,7 @@ export default function RundflugBoard() {
 
       {booking && (
         <BookingModal fleet={fleet} preselect={bookingFor} onClose={() => setBooking(false)}
-          onStartNow={(id, g) => { startNow(id, g); setBooking(false); }}
+          onStartNow={(id, g) => { startNow(id, g); const ac = fleet.find((a) => a.id === id); printForBriefing(ac, g); setBooking(false); }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
@@ -585,7 +671,8 @@ export default function RundflugBoard() {
         <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canBook={canBook}
           onClose={() => setDetailId(null)}
           onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
-          onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefing(detail.id, g)}
+          onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
+          onPrint={(g) => printForBriefing(detail, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
           onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
@@ -1162,7 +1249,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 /*  Detail Modal                                                      */
 /* ================================================================== */
 function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
-  onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock, onAddPassenger, onRemovePassenger, onMoveGroup }) {
+  onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock, onAddPassenger, onRemovePassenger, onMoveGroup, onPrint }) {
 
   const s = STATUS[ac.status];
   const a = ac.active;
@@ -1231,6 +1318,11 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
         {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
         {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
         <div className="rb-detail-actions">
+          {canBook && (
+            <button className="rb-mini" onClick={() => onPrint(g)} title="Beladeplan für den Piloten drucken">
+              <Printer size={14} /> Beladeplan
+            </button>
+          )}
           {canDispatch && (
             <button className="rb-mini" onClick={() => setMoveFor({
               where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
