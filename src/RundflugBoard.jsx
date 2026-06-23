@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -122,6 +122,7 @@ function printLoadSheet(ac, g, cfg) {
 const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
   dispatch: { label: "Dispatch", color: "#22D3EE", Icon: Plane },
+  groundcrew: { label: "Groundcrew", color: "#34D399", Icon: HardHat },
   kasse:    { label: "Kasse",    color: "#F5B544", Icon: ShoppingCart },
   viewer:   { label: "Viewer",   color: "#64748B", Icon: Eye },
 };
@@ -335,7 +336,7 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
     load();
   };
 
-  const ROLES = ["admin", "dispatch", "kasse", "viewer"];
+  const ROLES = ["admin", "dispatch", "groundcrew", "kasse", "viewer"];
   const roleLabel = (r) => ROLE_META[r]?.label || r;
 
   return (
@@ -480,6 +481,7 @@ export default function RundflugBoard() {
 
   const canDispatch = role === "admin" || role === "dispatch";
   const canBook = canDispatch || role === "kasse";
+  const canOperate = canDispatch || role === "groundcrew"; // Flug-Status ändern
 
   // Auth: check sessionStorage on first load
   useEffect(() => {
@@ -658,11 +660,11 @@ export default function RundflugBoard() {
       {view === "board" ? (
         <main className="rb-grid">
           {fleet.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
+            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
-                if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefingPrint(ac.id); return; }
-                if (!canDispatch) return;
+                if (ac.status === "frei" && ac.backlog.length) { if (canOperate) pullToBriefingPrint(ac.id); return; }
+                if (!canOperate) return;
                 if (ac.status === "briefing") return takeoff(ac.id);
                 if (ac.status === "luft") return land(ac.id);
                 if (ac.status === "aus") return toggleAus(ac.id);
@@ -680,7 +682,7 @@ export default function RundflugBoard() {
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canBook={canBook}
+        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
           onClose={() => setDetailId(null)}
           onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
@@ -706,7 +708,7 @@ export default function RundflugBoard() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, role, canDispatch, canBook, onOpen, onPrimary }) {
+function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }) {
   const s = STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
@@ -721,7 +723,7 @@ function Strip({ ac, role, canDispatch, canBook, onOpen, onPrimary }) {
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
   // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
-  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canDispatch) : canDispatch);
+  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canOperate) : canOperate);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -1275,7 +1277,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
+function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
   onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock, onAddPassenger, onRemovePassenger, onMoveGroup, onPrint }) {
 
   const s = STATUS[ac.status];
@@ -1347,7 +1349,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
         {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
         {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
         <div className="rb-detail-actions">
-          {canBook && (
+          {(canBook || canOperate) && (
             <button className="rb-mini" onClick={() => onPrint(g)} title="Beladeplan für den Piloten drucken">
               <Printer size={14} /> Beladeplan
             </button>
@@ -1359,11 +1361,11 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
               <ArrowLeftRight size={14} /> Verschieben
             </button>
           )}
-          {isActive && canDispatch && ac.status === "briefing" && (
+          {isActive && canOperate && ac.status === "briefing" && (
             <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
             <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>
           )}
-          {isActive && canDispatch && ac.status === "luft" && (
+          {isActive && canOperate && ac.status === "luft" && (
             <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
           )}
         </div>
@@ -1404,7 +1406,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
                   <span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span>
                 </div>
                 <div className="rb-bl-act">
-                  {canDispatch && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
+                  {canOperate && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
                   {canDispatch && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                   {!canDispatch && canBook && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                 </div>
@@ -1445,7 +1447,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
         )}
 
         <div className="rb-modal-foot">
-          {canDispatch && <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>}
+          {canOperate && <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>}
           <button className="rb-secondary" onClick={onClose}>Schließen</button>
         </div>
       </Modal>

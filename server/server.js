@@ -39,7 +39,7 @@ const verifyPwd = (pwd, stored) => {
 /* ================================================================== */
 /*  Benutzer-Persistenz                                               */
 /* ================================================================== */
-const VALID_ROLES = ["admin", "dispatch", "kasse", "viewer"];
+const VALID_ROLES = ["admin", "dispatch", "groundcrew", "kasse", "viewer"];
 
 function loadUsers() {
   try { return JSON.parse(fs.readFileSync(USERS_FILE, "utf8")); } catch { return null; }
@@ -124,12 +124,38 @@ function persist() {
 /* ================================================================== */
 /*  Rollen-Gating für Board-Aktionen                                  */
 /* ================================================================== */
-const ADMIN_ACTIONS = new Set(["saveAircraft", "createAircraft", "removeAircraft", "reset", "importFleet"]);
+/* Welche Rolle darf welche Aktion ausführen? Admin darf immer alles.
+   Unbekannte Aktionen werden abgelehnt (sicher per Default). */
+const ACTION_RIGHTS = {
+  // Buchen / Passagiere bearbeiten
+  addBacklog:      ["dispatch", "kasse"],
+  startNow:        ["dispatch", "kasse"],
+  addPassenger:    ["dispatch", "kasse"],
+  removePassenger: ["dispatch", "kasse"],
+  removeBacklog:   ["dispatch", "kasse"],
+  // Flug-Status / Betrieb (auch Groundcrew)
+  pullToBriefing:  ["dispatch", "groundcrew"],
+  takeoff:         ["dispatch", "groundcrew"],
+  land:            ["dispatch", "groundcrew"],
+  cancelActive:    ["dispatch", "groundcrew"],
+  toggleAus:       ["dispatch", "groundcrew"],
+  // Nur Dispatch
+  moveGroup:       ["dispatch"],
+  addBlock:        ["dispatch"],
+  removeBlock:     ["dispatch"],
+  // Anzeige-Texte
+  setConfig:       ["dispatch"],
+  // Nur Admin
+  saveAircraft:    [],
+  createAircraft:  [],
+  removeAircraft:  [],
+  reset:           [],
+  importFleet:     [],
+};
 function mayPerform(role, type) {
-  if (role === "viewer") return false;        // nur lesen
-  if (type === "setConfig") return role === "admin" || role === "dispatch"; // Texte
-  if (ADMIN_ACTIONS.has(type)) return role === "admin";
-  return role === "admin" || role === "dispatch" || role === "kasse";
+  if (role === "admin") return true;
+  const allowed = ACTION_RIGHTS[type];
+  return Array.isArray(allowed) && allowed.includes(role);
 }
 
 /* ================================================================== */
