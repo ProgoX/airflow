@@ -1297,6 +1297,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
       setBReason("");
     }
   };
+  const quickBlock = (min) => { const start = nowHM(); onAddBlock({ start, end: addMin(start, min), reason: `+${min} min` }); };
 
   const handleAddPassenger = (updatedGroup) => {
     onAddPassenger(ac.id, addPassFor.where, addPassFor.groupId, updatedGroup);
@@ -1435,6 +1436,10 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
               <input type="time" value={bEnd} onChange={(e) => setBEnd(e.target.value)} />
               <input className="rb-block-reason" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Grund (z. B. Tankstopp)" />
               <button className="rb-mini go" onClick={addBlk}><Plus size={14} /> Sperren</button>
+              <span className="rb-quick-sep">|</span>
+              <button className="rb-mini" title="Ab jetzt 5 min sperren" onClick={() => quickBlock(5)}>+5 min</button>
+              <button className="rb-mini" title="Ab jetzt 15 min sperren" onClick={() => quickBlock(15)}>+15 min</button>
+              <button className="rb-mini" title="Ab jetzt 30 min sperren" onClick={() => quickBlock(30)}>+30 min</button>
             </div>
           </div>
         )}
@@ -1873,6 +1878,7 @@ const CSS = `
 .rb-blocktag{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.4);border-radius:6px;padding:3px 7px;}
 .rb-free-seats{display:inline-flex;align-items:center;gap:3px;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;margin-top:4px;}
 .rb-blockform{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px;}
+.rb-quick-sep{color:var(--txt3);margin:0 1px;}
 .rb-blockform input[type=time]{width:auto;flex:0 0 auto;}
 .rb-block-reason{flex:1;min-width:140px;}
 .rb-dash{color:var(--txt3);}
