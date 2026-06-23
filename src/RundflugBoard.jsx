@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -456,6 +456,8 @@ export default function RundflugBoard() {
   const [fleet, setFleet] = useState(null);
   const [cfg, setCfg] = useState(DEFAULT_CONFIG);
   const [view, setView] = useState("board"); // "board" | "bookings"
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem("rb_theme") || "dark"; } catch (_) { return "dark"; } });
+  useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [, setTick] = useState(0);
 
@@ -604,7 +606,7 @@ export default function RundflugBoard() {
   const totGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
 
   return (
-    <div className="rb-root">
+    <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
       <style>{CSS}</style>
       <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
 
@@ -641,6 +643,7 @@ export default function RundflugBoard() {
           {role === "admin" && (
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
+          <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
           <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
           {canDispatch && (
             <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
@@ -1807,6 +1810,8 @@ const CSS = `
 .rb-ac-opt.join{border-color:#F5B54466;background:rgba(245,181,68,.06);}
 .rb-ac-opt.join.sel{border-color:#F5B544;}
 @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
+.rb-root.rb-light{--bg:#F2F5F8;--panel:#FFFFFF;--raised:#EBF0F5;--line:#D6DEE6;--txt:#16242F;--txt2:#566879;--txt3:#82919F;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.05),transparent 60%),var(--bg);}
+.rb-root.rb-light .rb-login-card,.rb-root.rb-light .rb-modal{box-shadow:0 18px 50px rgba(20,40,60,.18);}
 .rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--txt3:#5E7384;
   font-family:'Inter',system-ui,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.06),transparent 60%),var(--bg);
   color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;}
@@ -1902,7 +1907,7 @@ const CSS = `
 .rb-pax-row .rb-pax-w-in{flex:0 0 84px;width:84px;}
 .rb-kid-check{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--txt2);white-space:nowrap;cursor:pointer;}
 .rb-kid-check input{width:auto;margin:0;}
-.rb-comment{width:100%;resize:vertical;font-family:inherit;background:var(--input,#0d1620);border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--txt);}
+.rb-comment{width:100%;resize:vertical;font-family:inherit;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--txt);}
 .rb-weights input{width:96px;}
 .rb-total{font-family:'JetBrains Mono';font-weight:700;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;}
 .rb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
