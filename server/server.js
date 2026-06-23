@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes } from "crypto";
-import { seedFleet, applyAction } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction } from "../src/boardLogic.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -100,9 +100,13 @@ setInterval(() => {
 function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
-    if (Array.isArray(raw) && raw.length) return raw;
+    // Altformat: nur Flotten-Array
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG } };
+    // Neuformat: { fleet, config }
+    if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
+      return { fleet: raw.fleet, config: { ...DEFAULT_CONFIG, ...(raw.config || {}) } };
   } catch (_) {}
-  return seedFleet();
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG } };
 }
 let state = loadState();
 
@@ -123,6 +127,7 @@ function persist() {
 const ADMIN_ACTIONS = new Set(["saveAircraft", "createAircraft", "removeAircraft", "reset"]);
 function mayPerform(role, type) {
   if (role === "viewer") return false;        // nur lesen
+  if (type === "setConfig") return role === "admin" || role === "dispatch"; // Texte
   if (ADMIN_ACTIONS.has(type)) return role === "admin";
   return role === "admin" || role === "dispatch" || role === "kasse";
 }
@@ -242,7 +247,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
 function broadcast() {
-  const msg = JSON.stringify({ type: "state", fleet: state });
+  const msg = JSON.stringify({ type: "state", fleet: state.fleet, config: state.config });
   wss.clients.forEach((c) => { if (c.readyState === 1) c.send(msg); });
 }
 
@@ -262,7 +267,7 @@ wss.on("connection", (ws, req) => {
 
   // Initialer Zustand inkl. Identität (Client setzt Rolle/Name daraus)
   ws.send(JSON.stringify({
-    type: "state", fleet: state,
+    type: "state", fleet: state.fleet, config: state.config,
     role: user.role, username: user.username, userId: user.id,
   }));
 
@@ -274,7 +279,8 @@ wss.on("connection", (ws, req) => {
     const u = sessionUser(token);
     if (!u) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
     if (!mayPerform(u.role, action.type)) return; // unerlaubt -> ignorieren
-    state = applyAction(state, action);
+    if (isConfigAction(action.type)) state.config = applyConfig(state.config, action);
+    else state.fleet = applyAction(state.fleet, action);
     persist();
     broadcast();
   });

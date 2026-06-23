@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog } from "lucide-react";
-import { uid, seat, seedFleet, applyAction } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -354,6 +354,8 @@ function ChangePasswordModal({ userId, username, onClose }) {
 /* ================================================================== */
 export default function RundflugBoard() {
   const [fleet, setFleet] = useState(null);
+  const [cfg, setCfg] = useState(DEFAULT_CONFIG);
+  const [view, setView] = useState("board"); // "board" | "bookings"
   const [connected, setConnected] = useState(false);
   const [, setTick] = useState(0);
 
@@ -412,6 +414,7 @@ export default function RundflugBoard() {
           }
           if (m.type === "state") {
             setFleet(m.fleet);
+            if (m.config) setCfg(m.config);
             if (m.role) { setRole(m.role); setUsername(m.username); setUserId(m.userId); }
             setAuthStatus("ready");
           }
@@ -427,11 +430,13 @@ export default function RundflugBoard() {
   useEffect(() => { const i = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(i); }, []);
 
   const dispatch = useCallback((action) => {
-    setFleet((f) => (Array.isArray(f) ? applyAction(f, action) : f));
+    if (isConfigAction(action.type)) setCfg((c) => applyConfig(c, action));
+    else setFleet((f) => (Array.isArray(f) ? applyAction(f, action) : f));
     const ws = wsRef.current;
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(action));
     else queueRef.current.push(action);
   }, []);
+  const saveConfig = (patch) => dispatch({ type: "setConfig", patch });
 
   const startNow = (id, g) => dispatch({ type: "startNow", acId: id, group: g, ts: Date.now() });
   const addBacklog = (id, g) => dispatch({ type: "addBacklog", acId: id, group: g });
@@ -487,23 +492,36 @@ export default function RundflugBoard() {
   const blGuests = fleet.reduce((n, a) => n + a.backlog.reduce((m, g) => m + g.guests, 0), 0);
   const detail = detailId ? fleet.find((a) => a.id === detailId) : null;
   const roleMeta = ROLE_META[role] || ROLE_META.viewer;
+  const totFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
+  const totGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
 
   return (
     <div className="rb-root">
       <style>{CSS}</style>
+      {cfg.copyright && <div className="rb-copyright" aria-hidden="true">{cfg.copyright}</div>}
 
       <header className="rb-header">
         <div className="rb-brand">
           <div className="rb-brand-mark"><Plane size={20} strokeWidth={2} /></div>
-          <div><h1>Rundflug-Dispatch</h1><p>Open Airport Freiburg</p></div>
+          <div><h1>{cfg.title || "Rundflug-Dispatch"}</h1><p>{cfg.subtitle || ""}</p></div>
         </div>
         <div className="rb-stats">
           <Stat color={STATUS.frei.color} value={count("frei")} label="frei" />
           <Stat color={STATUS.briefing.color} value={count("briefing")} label="Briefing" />
           <Stat color={STATUS.luft.color} value={count("luft")} label="in der Luft" />
           <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} Gäste`} label="Backlog" />
+          <div className="rb-counter" title="Geflogene Flüge / transportierte Gäste insgesamt">
+            <PlaneIcon size={14} />
+            <span><b>{totFlights}</b> Flüge</span>
+            <span className="rb-counter-sep">·</span>
+            <span><b>{totGuests}</b> Gäste</span>
+          </div>
         </div>
         <div className="rb-actions">
+          <div className="rb-viewtoggle">
+            <button className={view === "board" ? "on" : ""} onClick={() => setView("board")} title="Board"><LayoutGrid size={15} /> Board</button>
+            <button className={view === "bookings" ? "on" : ""} onClick={() => setView("bookings")} title="Buchungen"><ClipboardList size={15} /> Buchungen</button>
+          </div>
           <LiveClock />
           <span className="rb-conn" title={connected ? "Mit Server verbunden" : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
             {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
@@ -526,19 +544,23 @@ export default function RundflugBoard() {
         </div>
       </header>
 
-      <main className="rb-grid">
-        {fleet.map((ac) => (
-          <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
-            onOpen={() => setDetailId(ac.id)}
-            onPrimary={() => {
-              if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefing(ac.id); return; }
-              if (!canDispatch) return;
-              if (ac.status === "briefing") return takeoff(ac.id);
-              if (ac.status === "luft") return land(ac.id);
-              if (ac.status === "aus") return toggleAus(ac.id);
-            }} />
-        ))}
-      </main>
+      {view === "board" ? (
+        <main className="rb-grid">
+          {fleet.map((ac) => (
+            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canBook={canBook}
+              onOpen={() => setDetailId(ac.id)}
+              onPrimary={() => {
+                if (ac.status === "frei" && ac.backlog.length) { if (canDispatch) pullToBriefing(ac.id); return; }
+                if (!canDispatch) return;
+                if (ac.status === "briefing") return takeoff(ac.id);
+                if (ac.status === "luft") return land(ac.id);
+                if (ac.status === "aus") return toggleAus(ac.id);
+              }} />
+          ))}
+        </main>
+      ) : (
+        <BookingsView fleet={fleet} onOpen={(id) => setDetailId(id)} />
+      )}
 
       <footer className="rb-legend">
         <span><b style={{ color: STATUS.briefing.color }}>BRIEFING</b> = Gäste bei der Crew → Flieger <u>nicht</u> frei, auch wenn der Zettel unterwegs ist. · Mögliche Flieger werden bei der Buchung automatisch nach Gästegewicht (Masse + Schwerpunkt) gefiltert.</span>
@@ -560,7 +582,7 @@ export default function RundflugBoard() {
           onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
           onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
-      {showFleet && <FleetModal fleet={fleet} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} onSaveConfig={saveConfig} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
@@ -1309,8 +1331,60 @@ function DetailModal({ ac, fleet, role, canDispatch, canBook, onClose, onTakeoff
 /* ================================================================== */
 /*  Fleet Modal + W&B Editor                                          */
 /* ================================================================== */
-function FleetModal({ fleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function BookingsView({ fleet, onOpen }) {
+  const rank = { luft: 0, briefing: 1, backlog: 2 };
+  const bookings = [];
+  fleet.forEach((ac) => {
+    if (ac.active) bookings.push({ ac, g: ac.active, kind: ac.status === "luft" ? "luft" : "briefing" });
+    (ac.backlog || []).forEach((g) => bookings.push({ ac, g, kind: "backlog" }));
+  });
+  bookings.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.ac.reg.localeCompare(b.ac.reg)));
+  const kindMeta = {
+    luft: { label: "in der Luft", color: STATUS.luft.color },
+    briefing: { label: "Briefing", color: STATUS.briefing.color },
+    backlog: { label: "Backlog", color: AMBER },
+  };
+  return (
+    <main className="rb-bookings">
+      <div className="rb-bookings-bg" aria-hidden="true">
+        {fleet.map((ac) => (
+          <div key={ac.id} className="rb-bg-plane"><PlaneIcon size={40} strokeWidth={1} /><span>{ac.reg}</span></div>
+        ))}
+      </div>
+      <div className="rb-bookings-inner">
+        <h2 className="rb-bookings-title">Buchungen <em>({bookings.length})</em></h2>
+        {bookings.length === 0 && <div className="rb-empty2">Aktuell keine Buchungen.</div>}
+        <div className="rb-bookings-grid">
+          {bookings.map(({ ac, g, kind }, i) => {
+            const m = kindMeta[kind];
+            return (
+              <button key={ac.id + ":" + (g.id || i)} className="rb-booking-card" style={{ borderColor: m.color + "66" }} onClick={() => onOpen(ac.id)}>
+                <div className="rb-booking-head">
+                  <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
+                  {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
+                  <span className="rb-booking-status" style={{ background: m.color }}>{m.label}</span>
+                </div>
+                <div className="rb-booking-meta">
+                  <span><Users size={12} /> {g.guests} {g.guests === 1 ? "Gast" : "Gäste"}</span>
+                  <span><Scale size={12} /> {g.totalKg} kg</span>
+                  {kind === "luft" && g.takeoffTs && <span><Clock size={12} /> {elapsed(g.takeoffTs)}</span>}
+                  {kind === "backlog" && g.returnTime && <span><Clock size={12} /> zurück {g.returnTime}</span>}
+                </div>
+                <div className="rb-booking-ac"><PlaneIcon size={13} /> {ac.reg} · {ac.type}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function FleetModal({ fleet, cfg, onSaveConfig, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
+  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "", copyright: cfg?.copyright || "" });
+  const [savedTexts, setSavedTexts] = useState(false);
+  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle || texts.copyright !== cfg.copyright);
   const editing = editId ? fleet.find((a) => a.id === editId) : null;
 
   const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
@@ -1326,6 +1400,23 @@ function FleetModal({ fleet, onClose, onSaveAircraft, onCreateAircraft, onRemove
 
   return (
     <Modal onClose={onClose} title="Flotte & Weight-and-Balance" wide>
+      <div className="rb-cfg-block">
+        <h4 style={{ margin: "0 0 10px" }}>Anzeige & Texte</h4>
+        <div className="rb-split">
+          <div className="rb-field"><label>Titel</label>
+            <input value={texts.title} onChange={(e) => { setTexts({ ...texts, title: e.target.value }); setSavedTexts(false); }} placeholder="Rundflug-Dispatch" /></div>
+          <div className="rb-field"><label>Untertitel</label>
+            <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></div>
+        </div>
+        <div className="rb-field"><label>Copyright (dezent im Hintergrund)</label>
+          <input value={texts.copyright} onChange={(e) => { setTexts({ ...texts, copyright: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Silvan Hausmann · AKAFLIEG Freiburg" /></div>
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
+          {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
+          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim(), copyright: texts.copyright.trim() }); setSavedTexts(true); }}>
+            <Check size={15} /> Texte speichern
+          </button>
+        </div>
+      </div>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
       <div className="rb-fleet-list">
         {fleet.map((a) => {
@@ -1450,6 +1541,31 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+/* --- Counter / View-Toggle / Buchungs-Ansicht / Copyright --- */
+.rb-counter{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:'JetBrains Mono';white-space:nowrap;}
+.rb-counter b{color:var(--txt);font-weight:800;}
+.rb-counter-sep{opacity:.4;}
+.rb-viewtoggle{display:inline-flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;}
+.rb-viewtoggle button{display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;color:var(--txt2);font-size:12.5px;font-weight:700;padding:7px 12px;border-radius:7px;cursor:pointer;}
+.rb-viewtoggle button.on{background:var(--accent,#22D3EE);color:#04212a;}
+.rb-copyright{position:fixed;right:18px;bottom:12px;font-size:12px;letter-spacing:.04em;color:var(--txt2);opacity:.16;pointer-events:none;user-select:none;z-index:0;font-family:'Oswald','Oswald',sans-serif;text-transform:uppercase;}
+.rb-bookings{position:relative;flex:1;overflow:auto;padding:18px 20px;}
+.rb-bookings-bg{position:absolute;inset:0;display:flex;flex-wrap:wrap;gap:30px;align-content:center;justify-content:center;opacity:.05;pointer-events:none;z-index:0;}
+.rb-bg-plane{display:flex;flex-direction:column;align-items:center;gap:4px;color:var(--txt);}
+.rb-bg-plane span{font-family:'JetBrains Mono';font-size:13px;font-weight:700;}
+.rb-bookings-inner{position:relative;z-index:1;max-width:1100px;margin:0 auto;}
+.rb-bookings-title{font-family:'Oswald';text-transform:uppercase;letter-spacing:.05em;font-size:20px;margin:4px 0 14px;}
+.rb-bookings-title em{color:var(--txt2);font-style:normal;font-weight:400;}
+.rb-bookings-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;}
+.rb-booking-card{text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;}
+.rb-booking-card:hover{filter:brightness(1.08);}
+.rb-booking-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
+.rb-booking-status{margin-left:auto;color:#04212a;font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 8px;text-transform:uppercase;letter-spacing:.03em;}
+.rb-booking-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
+.rb-booking-meta span{display:inline-flex;align-items:center;gap:4px;}
+.rb-booking-ac{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
+.rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
+
 .rb-ac-opt.join{border-color:#F5B54466;background:rgba(245,181,68,.06);}
 .rb-ac-opt.join.sel{border-color:#F5B544;}
 @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
