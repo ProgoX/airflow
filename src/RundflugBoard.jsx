@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
 
 /* ================================================================== *
@@ -18,6 +18,18 @@ const STATUS = {
 };
 const AMBER = "#F5B544";
 const RED = "#F0506E";
+const COPYRIGHT = "Silvan Hausmann · AKAFLIEG Freiburg";
+
+/* ---- Datei-Download / Datum-Helfer ---- */
+function downloadFile(name, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const todayStr = () => new Date().toISOString().slice(0, 10);
 
 const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
@@ -452,6 +464,7 @@ export default function RundflugBoard() {
   const createAircraft = (ac) => dispatch({ type: "createAircraft", ac });
   const removeAircraft = (id) => dispatch({ type: "removeAircraft", acId: id });
   const resetFleet = () => dispatch({ type: "reset" });
+  const importFleet = (fl) => dispatch({ type: "importFleet", fleet: fl });
 
   const doAddPassenger = (acId, where, groupId, updatedGroup) =>
     dispatch({ type: "addPassenger", acId, where, groupId, group: updatedGroup });
@@ -498,7 +511,7 @@ export default function RundflugBoard() {
   return (
     <div className="rb-root">
       <style>{CSS}</style>
-      {cfg.copyright && <div className="rb-copyright" aria-hidden="true">{cfg.copyright}</div>}
+      <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
 
       <header className="rb-header">
         <div className="rb-brand">
@@ -582,7 +595,7 @@ export default function RundflugBoard() {
           onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
           onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} onSaveConfig={saveConfig} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} onSaveConfig={saveConfig} onImportFleet={importFleet} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
@@ -1380,11 +1393,47 @@ function BookingsView({ fleet, onOpen }) {
   );
 }
 
-function FleetModal({ fleet, cfg, onSaveConfig, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, onSaveConfig, onImportFleet, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
-  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "", copyright: cfg?.copyright || "" });
+  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "" });
   const [savedTexts, setSavedTexts] = useState(false);
-  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle || texts.copyright !== cfg.copyright);
+  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle);
+  const fileRef = useRef(null);
+  const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
+  const exportStats = () => {
+    const esc = (v) => { const x = String(v ?? ""); return /[";\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+    const rows = [["Kennzeichen", "Typ", "Plätze", "Flüge", "Gäste"]];
+    fleet.forEach((a) => rows.push([a.reg, a.type, capOf(a), a.flights || 0, a.guestsFlown || 0]));
+    rows.push(["Gesamt", "", "", fleet.reduce((n, a) => n + (a.flights || 0), 0), fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0)]);
+    const csv = "\ufeff" + rows.map((r) => r.map(esc).join(";")).join("\r\n");
+    downloadFile(`statistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
+  };
+  const onImportFile = (e) => {
+    const file = e.target.files && e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        const arr = Array.isArray(data) ? data : (data && Array.isArray(data.fleet) ? data.fleet : null);
+        if (!arr || !arr.length) { alert("Keine gültige Flotte in der Datei gefunden."); return; }
+        const norm = arr.map((a) => ({
+          id: a.id || uid(), reg: a.reg || "D-?", type: a.type || "Unbekannt",
+          status: ["frei", "briefing", "luft", "aus"].includes(a.status) ? a.status : "frei",
+          active: a.active || null,
+          backlog: Array.isArray(a.backlog) ? a.backlog : [],
+          blocks: Array.isArray(a.blocks) ? a.blocks : [],
+          cycleMin: a.cycleMin || 40, cycleStartTs: a.cycleStartTs || null,
+          flights: a.flights || 0, guestsFlown: a.guestsFlown || 0,
+          example: !!a.example, wb: a.wb || {},
+        }));
+        if (confirm(`Flotte importieren? Die aktuelle Flotte (${fleet.length}) wird durch ${norm.length} Flieger ersetzt.`)) {
+          onImportFleet(norm); setEditId(null);
+        }
+      } catch (_) { alert("Datei konnte nicht gelesen werden (kein gültiges JSON)."); }
+    };
+    reader.readAsText(file);
+  };
   const editing = editId ? fleet.find((a) => a.id === editId) : null;
 
   const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
@@ -1394,7 +1443,7 @@ function FleetModal({ fleet, cfg, onSaveConfig, onClose, onSaveAircraft, onCreat
     onCreateAircraft(ac); setEditId(ac.id);
   };
   const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
-  const reset = () => { if (confirm("Auf Beispiel-Flotte zurücksetzen? Alle Buchungen gehen verloren.")) { onReset(); setEditId(null); } };
+  const reset = () => { if (confirm("Alles zurücksetzen? Es bleiben nur die Standardflieger (D-KEWW, D-EICC) – alle weiteren Flieger, Buchungen und Statistiken werden gelöscht.")) { onReset(); setEditId(null); } };
 
   if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
 
@@ -1408,14 +1457,22 @@ function FleetModal({ fleet, cfg, onSaveConfig, onClose, onSaveAircraft, onCreat
           <div className="rb-field"><label>Untertitel</label>
             <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></div>
         </div>
-        <div className="rb-field"><label>Copyright (dezent im Hintergrund)</label>
-          <input value={texts.copyright} onChange={(e) => { setTexts({ ...texts, copyright: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Silvan Hausmann · AKAFLIEG Freiburg" /></div>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
           {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
-          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim(), copyright: texts.copyright.trim() }); setSavedTexts(true); }}>
+          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim() }); setSavedTexts(true); }}>
             <Check size={15} /> Texte speichern
           </button>
         </div>
+      </div>
+      <div className="rb-cfg-block">
+        <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
+        <div className="rb-io-row">
+          <button className="rb-secondary" onClick={exportFleet}><Download size={15} /> Flotte exportieren</button>
+          <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>
+          <button className="rb-secondary" onClick={exportStats}><FileText size={15} /> Statistik (CSV)</button>
+          <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />
+        </div>
+        <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
       </div>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
       <div className="rb-fleet-list">
@@ -1565,6 +1622,7 @@ const CSS = `
 .rb-booking-meta span{display:inline-flex;align-items:center;gap:4px;}
 .rb-booking-ac{font-family:'JetBrains Mono';font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
 .rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
+.rb-io-row{display:flex;gap:8px;flex-wrap:wrap;}
 
 .rb-ac-opt.join{border-color:#F5B54466;background:rgba(245,181,68,.06);}
 .rb-ac-opt.join.sel{border-color:#F5B544;}

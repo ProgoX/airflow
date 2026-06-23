@@ -124,7 +124,7 @@ function persist() {
 /* ================================================================== */
 /*  Rollen-Gating für Board-Aktionen                                  */
 /* ================================================================== */
-const ADMIN_ACTIONS = new Set(["saveAircraft", "createAircraft", "removeAircraft", "reset"]);
+const ADMIN_ACTIONS = new Set(["saveAircraft", "createAircraft", "removeAircraft", "reset", "importFleet"]);
 function mayPerform(role, type) {
   if (role === "viewer") return false;        // nur lesen
   if (type === "setConfig") return role === "admin" || role === "dispatch"; // Texte

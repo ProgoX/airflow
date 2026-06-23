@@ -23,7 +23,6 @@ export const seedFleet = () =>
 export const DEFAULT_CONFIG = {
   title: "Rundflug-Dispatch",
   subtitle: "Open Airport Freiburg",
-  copyright: "Silvan Hausmann · AKAFLIEG Freiburg",
 };
 export const CONFIG_ACTIONS = ["setConfig"];
 export const isConfigAction = (t) => CONFIG_ACTIONS.includes(t);
@@ -81,6 +80,8 @@ export function applyAction(fleet, a) {
       return fleet.filter((ac) => ac.id !== a.acId);
     case "reset":
       return seedFleet();
+    case "importFleet":
+      return Array.isArray(a.fleet) ? a.fleet : fleet;
     /* ---- Passenger management ---- */
     case "addPassenger":
     case "removePassenger":
