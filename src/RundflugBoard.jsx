@@ -66,7 +66,6 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
 .sign{margin-top:20px;display:flex;gap:30px;font-size:10pt;}
 .sign div{flex:1;border-top:1px solid #000;padding-top:4px;}
-.note{margin-top:14px;font-size:8.5pt;color:#555;border-top:1px solid #ccc;padding-top:8px;}
 @media print{ body{padding:8mm;} }
 </style></head><body>
 <div class="hd">
@@ -89,7 +88,6 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <div class="card"><b>Pr&uuml;fung</b><span class="${overW || !cgOk ? "bad" : "ok"}">${overW ? "&Uuml;BERGEWICHT" : !cgOk ? "CG AUSSERHALB" : "innerhalb Grenzen"}</span></div>
 </div>
 <div class="sign"><div>Pilot (Name / Unterschrift)</div><div>Freigabe / Bemerkung</div></div>
-<div class="note">Planungshilfe &ndash; verbindlich ist der offizielle Beladeplan nach POH. Der Pilot entscheidet. CG-H&uuml;lle vereinfacht (konstante Grenzen); Pilot- und Spritmasse als Standardwerte je Flieger.</div>
 </body></html>`;
 }
 
