@@ -549,7 +549,7 @@ export default function RundflugBoard() {
     printForBriefing(ac, grp);
   };
   const takeoff = (id) => dispatch({ type: "takeoff", acId: id, ts: Date.now() });
-  const land = (id) => dispatch({ type: "land", acId: id });
+  const land = (id) => dispatch({ type: "land", acId: id, ts: Date.now() });
   const cancelActive = (id, back) => dispatch({ type: "cancelActive", acId: id, back });
   const removeBacklog = (id, gId) => dispatch({ type: "removeBacklog", acId: id, groupId: gId });
   const toggleAus = (id) => dispatch({ type: "toggleAus", acId: id });
@@ -885,7 +885,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
     const e = chosen.ev, ac = chosen.ac;
     const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i] }));
     return {
-      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(),
+      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(), createdTs: Date.now(),
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
@@ -1523,6 +1523,39 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
     const csv = "\ufeff" + rows.map((r) => r.map(esc).join(";")).join("\r\n");
     downloadFile(`statistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
   };
+  const exportDetailStats = () => {
+    const esc = (v) => { const x = String(v ?? ""); return /[";\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = (ts) => { if (!ts) return ""; const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    const ds = (ts) => { if (!ts) return ""; const d = new Date(ts); return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`; };
+    const mins = (x, y) => (x != null && y != null && y >= x) ? (y - x) / 60000 : null;
+    const fmt = (m) => m == null ? "" : m.toFixed(1).replace(".", ",");
+    const rows = [["Kennzeichen", "Typ", "Datum", "Ticket", "Gruppe", "Gäste", "Kinder", "Buchung", "Briefing", "Start", "Landung", "Wartezeit (min)", "Briefing (min)", "Flug (min)", "Gesamt (min)"]];
+    const acc = {};
+    fleet.forEach((ac) => {
+      (ac.flightLog || []).forEach((fl) => {
+        const wait = mins(fl.createdTs, fl.briefingTs), brief = mins(fl.briefingTs, fl.takeoffTs), fly = mins(fl.takeoffTs, fl.landTs), tot = mins(fl.createdTs, fl.landTs);
+        rows.push([ac.reg, ac.type, ds(fl.landTs || fl.createdTs), fl.ticket || "", fl.label || "", fl.guests || 0, fl.children || 0,
+          hm(fl.createdTs), hm(fl.briefingTs), hm(fl.takeoffTs), hm(fl.landTs), fmt(wait), fmt(brief), fmt(fly), fmt(tot)]);
+        const A = acc[ac.id] || (acc[ac.id] = { reg: ac.reg, type: ac.type, n: 0, w: 0, cw: 0, b: 0, cb: 0, f: 0, cf: 0, t: 0, ct: 0 });
+        A.n++;
+        if (wait != null) { A.w += wait; A.cw++; }
+        if (brief != null) { A.b += brief; A.cb++; }
+        if (fly != null) { A.f += fly; A.cf++; }
+        if (tot != null) { A.t += tot; A.ct++; }
+      });
+    });
+    const avg = (sum, c) => c ? fmt(sum / c) : "";
+    const avgRows = [["Kennzeichen", "Typ", "Anzahl Flüge", "Ø Wartezeit (min)", "Ø Briefing (min)", "Ø Flug (min)", "Ø Gesamt (min)"]];
+    fleet.forEach((ac) => {
+      const A = acc[ac.id];
+      if (!A) { avgRows.push([ac.reg, ac.type, 0, "", "", "", ""]); return; }
+      avgRows.push([A.reg, A.type, A.n, avg(A.w, A.cw), avg(A.b, A.cb), avg(A.f, A.cf), avg(A.t, A.ct)]);
+    });
+    const toCsv = (rs) => rs.map((r) => r.map(esc).join(";")).join("\r\n");
+    const csv = "\ufeff" + "Flüge im Detail\r\n" + toCsv(rows) + "\r\n\r\n" + "Durchschnittszeiten je Flugzeug\r\n" + toCsv(avgRows);
+    downloadFile(`detailstatistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
+  };
   const onImportFile = (e) => {
     const file = e.target.files && e.target.files[0]; e.target.value = "";
     if (!file) return;
@@ -1539,7 +1572,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
           backlog: Array.isArray(a.backlog) ? a.backlog : [],
           blocks: Array.isArray(a.blocks) ? a.blocks : [],
           cycleMin: a.cycleMin || 40, cycleStartTs: a.cycleStartTs || null,
-          flights: a.flights || 0, guestsFlown: a.guestsFlown || 0, childrenFlown: a.childrenFlown || 0,
+          flights: a.flights || 0, guestsFlown: a.guestsFlown || 0, childrenFlown: a.childrenFlown || 0, flightLog: Array.isArray(a.flightLog) ? a.flightLog : [],
           example: !!a.example, wb: a.wb || {},
         }));
         if (confirm(`Flotte importieren? Die aktuelle Flotte (${fleet.length}) wird durch ${norm.length} Flieger ersetzt.`)) {
@@ -1591,6 +1624,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onClose,
           <button className="rb-secondary" onClick={exportFleet}><Download size={15} /> Flotte exportieren</button>
           <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>
           <button className="rb-secondary" onClick={exportStats}><FileText size={15} /> Statistik (CSV)</button>
+          <button className="rb-secondary" onClick={exportDetailStats}><FileText size={15} /> Detailstatistik (CSV)</button>
           <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />
         </div>
         <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>

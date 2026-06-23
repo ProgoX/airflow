@@ -15,7 +15,7 @@ export const DEFAULT_FLEET = [
 ];
 
 export const seedFleet = () =>
-  DEFAULT_FLEET.map((f) => ({ id: uid(), example: true, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, ...f }));
+  DEFAULT_FLEET.map((f) => ({ id: uid(), example: true, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], ...f }));
 
 /* ------------------------------------------------------------------ *
  *  Anzeige-Konfiguration (Titel, Untertitel, Copyright) – geteilt    *
@@ -45,24 +45,38 @@ export function applyAction(fleet, a) {
   const map = (id, fn) => fleet.map((ac) => (ac.id === id ? fn({ ...ac }) : ac));
   switch (a.type) {
     case "startNow":
-      return map(a.acId, (ac) => ({ ...ac, active: a.group, status: "briefing", cycleStartTs: a.ts }));
+      return map(a.acId, (ac) => ({ ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts }));
     case "addBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: [...ac.backlog, a.group] }));
     case "pullToBriefing":
       return map(a.acId, (ac) => {
         const g = a.groupId ? ac.backlog.find((x) => x.id === a.groupId) : ac.backlog[0];
         if (!g) return ac;
-        return { ...ac, active: g, status: "briefing", cycleStartTs: a.ts, backlog: ac.backlog.filter((x) => x.id !== g.id) };
+        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, backlog: ac.backlog.filter((x) => x.id !== g.id) };
       });
     case "takeoff":
       return map(a.acId, (ac) => (ac.active ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
     case "land":
-      return map(a.acId, (ac) => ({
-        ...ac, status: "frei", active: null, cycleStartTs: null,
-        flights: (ac.flights || 0) + (ac.active ? 1 : 0),
-        guestsFlown: (ac.guestsFlown || 0) + (ac.active ? (ac.active.guests || 0) : 0),
-        childrenFlown: (ac.childrenFlown || 0) + (ac.active ? ((ac.active.passengers || []).filter((p) => p && p.child).length) : 0),
-      }));
+      return map(a.acId, (ac) => {
+        const a0 = ac.active;
+        const entry = a0 ? {
+          ticket: a0.ticket || "", label: a0.label || a0.name || "",
+          guests: a0.guests || 0,
+          children: (a0.passengers || []).filter((p) => p && p.child).length,
+          createdTs: a0.createdTs || null,
+          briefingTs: a0.briefingTs != null ? a0.briefingTs : (ac.cycleStartTs || null),
+          takeoffTs: a0.takeoffTs || null,
+          landTs: a.ts || Date.now(),
+          durationMin: a0.durationMin || null,
+        } : null;
+        return {
+          ...ac, status: "frei", active: null, cycleStartTs: null,
+          flights: (ac.flights || 0) + (a0 ? 1 : 0),
+          guestsFlown: (ac.guestsFlown || 0) + (a0 ? (a0.guests || 0) : 0),
+          childrenFlown: (ac.childrenFlown || 0) + (a0 ? ((a0.passengers || []).filter((p) => p && p.child).length) : 0),
+          flightLog: entry ? [...(ac.flightLog || []), entry] : (ac.flightLog || []),
+        };
+      });
     case "cancelActive":
       return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...ac.backlog] : ac.backlog }));
     case "removeBacklog":
@@ -108,7 +122,7 @@ export function applyAction(fleet, a) {
         }
         if (r.id === a.toAcId) {
           if (a.toWhere === "active") {
-            r = { ...r, active: a.group, status: "briefing", cycleStartTs: a.ts };
+            r = { ...r, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts };
           } else {
             r = { ...r, backlog: [...r.backlog, a.group] };
           }
