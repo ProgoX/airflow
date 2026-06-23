@@ -96,17 +96,30 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 function printLoadSheet(ac, g, cfg) {
   if (!ac || !g) return;
   try {
-    const old = document.getElementById("rb-print-frame");
-    if (old) old.remove();
+    const prev = document.getElementById("rb-print-frame");
+    if (prev) prev.remove();
+    const html = buildSheetHTML(ac, g, cfg);
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     const fr = document.createElement("iframe");
     fr.id = "rb-print-frame";
     fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+    let printed = false;
+    const go = () => {
+      if (printed) return; printed = true;
+      try {
+        const w = fr.contentWindow;
+        w.focus();
+        w.onafterprint = () => { try { URL.revokeObjectURL(url); fr.remove(); } catch (_) {} };
+        w.print();
+      } catch (_) {
+        // Fallback: eigenes Druckfenster
+        try { const win = window.open("", "_blank"); if (win) { win.document.write(html); win.document.close(); win.focus(); win.print(); } } catch (__) {}
+      }
+    };
+    fr.onload = () => setTimeout(go, 60);
     document.body.appendChild(fr);
-    const doc = fr.contentWindow.document;
-    doc.open(); doc.write(buildSheetHTML(ac, g, cfg)); doc.close();
-    const go = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) {} };
-    fr.contentWindow.onafterprint = () => { try { fr.remove(); } catch (_) {} };
-    setTimeout(go, 200);
+    fr.src = url;
+    setTimeout(go, 1200); // Sicherheits-Fallback, falls onload nicht feuert
   } catch (_) {}
 }
 
