@@ -180,6 +180,10 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+app.get("/api/branding", (_req, res) => {
+  res.json({ title: state.config.title || DEFAULT_CONFIG.title, subtitle: state.config.subtitle || "" });
+});
+
 app.post("/api/login", (req, res) => {
   const { username, password } = req.body || {};
   const u = findByName(username);

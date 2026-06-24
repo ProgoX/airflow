@@ -256,6 +256,10 @@ function LoginPage({ onLogin }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [brand, setBrand] = useState({ title: DEFAULT_CONFIG.title, subtitle: DEFAULT_CONFIG.subtitle });
+  useEffect(() => {
+    fetch("/api/branding").then((r) => r.json()).then((d) => { if (d && (d.title != null || d.subtitle != null)) setBrand({ title: d.title || "", subtitle: d.subtitle || "" }); }).catch(() => {});
+  }, []);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -284,8 +288,8 @@ function LoginPage({ onLogin }) {
           <div className="rb-brand-mark" style={{ width: 56, height: 56, borderRadius: 15, fontSize: 28 }}>
             <Plane size={28} strokeWidth={2} />
           </div>
-          <h1 style={{ fontFamily: "'Oswald'", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>Rundflug-Dispatch</h1>
-          <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>Open Airport Freiburg</p>
+          <h1 style={{ fontFamily: "'Oswald'", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>{brand.title || "Rundflug-Dispatch"}</h1>
+          {brand.subtitle ? <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>{brand.subtitle}</p> : null}
         </div>
         <form className="rb-login-form" onSubmit={submit}>
           <div className="rb-field">
