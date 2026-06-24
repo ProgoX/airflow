@@ -328,7 +328,7 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(PORT, () => {
   console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
   console.log(`  Lokal:       http://localhost:${PORT}`);
   console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README\n`);
