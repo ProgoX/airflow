@@ -57,7 +57,7 @@ function buildSheetHTML(ac, g, cfg) {
   const overW = total > mtow;
   const cgOk = cg != null && cg >= fwd && cg <= aft;
   const ev = cfg && cfg.eventName ? esc(cfg.eventName) : "__________________________";
-  const guestRows = rows.map((r) => `<tr class="grow"><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td><td class="sig"></td></tr>`).join("");
+  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
   const checklist = briefItems.map((t) => `<span class="ck"><i></i>${t}</span>`).join("");
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
@@ -69,7 +69,6 @@ function buildSheetHTML(ac, g, cfg) {
 table{width:100%;border-collapse:collapse;margin:8px 0;font-size:11pt;}
 th,td{border:1px solid #999;padding:6px 8px;text-align:left;} th{background:#eee;}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
-td.sig{width:42%;} .grow td{height:30px;}
 .tot td{font-size:13pt;font-weight:800;}
 .box{display:flex;gap:10px;margin-top:10px;}
 .card{flex:1;border:1px solid #999;border-radius:6px;padding:8px 10px;font-size:11pt;}
@@ -95,13 +94,13 @@ td.sig{width:42%;} .grow td{height:30px;}
 </div>
 <div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
 <table>
-  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th><th>Unterschrift</th></tr></thead>
+  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
     ${guestRows}
-    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td><td></td></tr>
-    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td><td></td></tr>
-    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td><td></td></tr>
-    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td><td></td></tr>
+    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
+    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
+    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
+    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
   </tbody>
 </table>
 <div class="box">
@@ -277,7 +276,7 @@ function LiveClock() {
     const i = setInterval(tick, 1000);
     return () => clearInterval(i);
   }, []);
-  return <span className="rb-clock">{time}</span>;
+  return <span className="rb-clock">{time}<em className="rb-clock-lt">local</em></span>;
 }
 
 /* ================================================================== */
@@ -1949,7 +1948,8 @@ const CSS = `
 .rb-stat-lbl{font-size:11px;color:var(--txt2);letter-spacing:.03em;}
 .rb-stat-lbl em{color:var(--txt3);font-style:normal;}
 .rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;}
-.rb-clock{font-family:'JetBrains Mono';font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;}
+.rb-clock{font-family:'JetBrains Mono';font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
+.rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
 .rb-presence-pop{position:absolute;top:calc(100% + 7px);right:0;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 11px;min-width:185px;box-shadow:0 14px 38px rgba(0,0,0,.45);display:none;z-index:60;}
 .rb-conn-wrap:hover .rb-presence-pop{display:block;}
