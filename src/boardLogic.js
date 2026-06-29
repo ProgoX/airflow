@@ -23,6 +23,7 @@ export const seedFleet = () =>
 export const DEFAULT_CONFIG = {
   title: "Rundflug-Dispatch",
   subtitle: "Open Airport Freiburg",
+  eventName: "",
 };
 export const CONFIG_ACTIONS = ["setConfig"];
 export const isConfigAction = (t) => CONFIG_ACTIONS.includes(t);

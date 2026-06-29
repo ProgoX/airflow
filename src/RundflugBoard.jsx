@@ -56,7 +56,10 @@ function buildSheetHTML(ac, g, cfg) {
   const fwd = num(wb.cgFwd), aft = num(wb.cgAft), cg = g.cg;
   const overW = total > mtow;
   const cgOk = cg != null && cg >= fwd && cg <= aft;
-  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
+  const ev = cfg && cfg.eventName ? esc(cfg.eventName) : "__________________________";
+  const guestRows = rows.map((r) => `<tr class="grow"><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td><td class="sig"></td></tr>`).join("");
+  const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
+  const checklist = briefItems.map((t) => `<span class="ck"><i></i>${t}</span>`).join("");
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
 <style>
 *{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0;padding:12mm;}
@@ -66,13 +69,25 @@ function buildSheetHTML(ac, g, cfg) {
 table{width:100%;border-collapse:collapse;margin:8px 0;font-size:11pt;}
 th,td{border:1px solid #999;padding:6px 8px;text-align:left;} th{background:#eee;}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
+td.sig{width:42%;} .grow td{height:30px;}
 .tot td{font-size:13pt;font-weight:800;}
 .box{display:flex;gap:10px;margin-top:10px;}
 .card{flex:1;border:1px solid #999;border-radius:6px;padding:8px 10px;font-size:11pt;}
 .card b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:3px;}
 .ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
 .cmt{margin-top:12px;font-size:11pt;border:1px solid #999;border-radius:6px;padding:8px 10px;}
-@media print{ body{padding:8mm;} }
+.brief{margin-top:14px;border:1px solid #999;border-radius:6px;padding:9px 11px;}
+.brief .bh{font-size:9.5pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:8px;font-weight:bold;}
+.bgrid{display:flex;flex-wrap:wrap;gap:9px 22px;font-size:11pt;}
+.ck{display:inline-flex;align-items:center;gap:8px;}
+.ck i{width:14px;height:14px;border:1.6px solid #000;border-radius:2px;display:inline-block;}
+.back{page-break-before:always;}
+.back h2{font-size:14pt;margin:0 0 10px;}
+.back p{font-size:9.7pt;line-height:1.5;margin:0 0 8px;text-align:justify;}
+.back .sec{font-weight:bold;}
+.sigblock{margin-top:22px;display:flex;gap:34px;}
+.sigblock div{flex:1;border-top:1px solid #000;padding-top:5px;font-size:9.7pt;}
+@media print{ body{padding:9mm;} }
 </style></head><body>
 <div class="hd">
   <div><div class="reg">${esc(ac.reg)}</div><div class="type">${esc(ac.type)}</div></div>
@@ -80,19 +95,36 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 </div>
 <div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
 <table>
-  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
+  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th><th>Unterschrift</th></tr></thead>
   <tbody>
     ${guestRows}
-    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
-    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
-    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
-    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
+    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td><td></td></tr>
+    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td><td></td></tr>
+    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td><td></td></tr>
+    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td><td></td></tr>
   </tbody>
 </table>
 <div class="box">
   <div class="card"><b>Schwerpunkt (CG)</b><span class="${cgOk ? "ok" : "bad"}">${cg != null ? cg.toFixed(3) : "&ndash;"} ${esc(unit)}</span> &nbsp;<span style="color:#555;">(Grenzen ${fwd.toFixed(3)}&ndash;${aft.toFixed(3)})</span></div>
 </div>
 ${g.comment ? `<div class="cmt"><b>Kommentar:</b> ${esc(g.comment)}</div>` : ""}
+<div class="brief">
+  <div class="bh">Passagier-Briefing (abhaken)</div>
+  <div class="bgrid">${checklist}</div>
+</div>
+
+<div class="back">
+  <h2>Haftungsbeschr&auml;nkungserkl&auml;rung f&uuml;r Schnupperfl&uuml;ge ${ev}</h2>
+  <p><span class="sec">1. Geltungsbereich</span> Diese Haftungsbeschr&auml;nkungserkl&auml;rung gilt f&uuml;r alle Schnupperfl&uuml;ge, die auf Vereinsflugzeugen und/oder von Mitgliedern der am ${ev} teilnehmenden Vereine (nachfolgend &bdquo;die Vereine&ldquo;) durchgef&uuml;hrt werden. Mit der Buchung eines Schnupperfluges erkennt der Passagier (nachfolgend &bdquo;der Passagier&ldquo;) diese Erkl&auml;rung an.</p>
+  <p><span class="sec">2. Haftungsausschluss</span> Die Vereine haften nicht f&uuml;r Sch&auml;den, die dem Passagier w&auml;hrend des Schnupperfluges oder in Zusammenhang mit dem Schnupperflug entstehen, es sei denn, diese Sch&auml;den resultieren aus vors&auml;tzlichem oder grob fahrl&auml;ssigem Verhalten der Vereine oder ihrer Erf&uuml;llungsgehilfen. Dies gilt auch f&uuml;r: &ndash; K&ouml;rperverletzungen &ndash; Sachsch&auml;den &ndash; Verm&ouml;genssch&auml;den</p>
+  <p><span class="sec">3. Risiko&uuml;bernahme</span> Der Passagier erkennt an, dass das Fliegen mit einem Flugzeug Risiken birgt, die nicht vollst&auml;ndig ausgeschlossen werden k&ouml;nnen. Der Passagier erkl&auml;rt sich bereit, alle Risiken, die mit dem Schnupperflug verbunden sind, zu &uuml;bernehmen.</p>
+  <p><span class="sec">4. Versicherung</span> Die Vereine haben jeweils eine Haftpflichtversicherung abgeschlossen, die bestimmte Risiken abdeckt. Die Details der Versicherung sind dem Passagier auf Anfrage beim jeweils durchf&uuml;hrenden Verein erh&auml;ltlich. Der Passagier wird darauf hingewiesen, dass eine zus&auml;tzliche Versicherung f&uuml;r pers&ouml;nliche Gegenst&auml;nde und eventuelle Sch&auml;den nicht in der Haftpflichtversicherung der Vereine enthalten ist.</p>
+  <p><span class="sec">5. Schlussbestimmungen</span> Sollten einzelne Bestimmungen dieser Erkl&auml;rung unwirksam sein, bleibt die Wirksamkeit der &uuml;brigen Bestimmungen unber&uuml;hrt. Mit der Buchung des Schnupperfluges erkl&auml;rt der Passagier, diese Haftungsbeschr&auml;nkungserkl&auml;rung gelesen und verstanden zu haben, und akzeptiert die darin enthaltenen Bedingungen. Die Annahme erfolgt durch Unterschrift im jeweiligen Gast-Feld auf der Vorderseite dieses Formulars. Bei minderj&auml;hrigen Passagieren ist die Unterschrift eines/einer Erziehungsberechtigten erforderlich.</p>
+  <div class="sigblock">
+    <div>Ort, Datum</div>
+    <div>Unterschrift Passagier / bei Minderj&auml;hrigen Erziehungsberechtigte(r)</div>
+  </div>
+</div>
 </body></html>`;
 }
 
@@ -943,6 +975,9 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
 
   const reason = (st) => ({ cap: "Kapazität", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
   const isJoin = chosen && chosen.kind === "join";
+  const namesOk = names.slice(0, guests).every((n) => (n || "").trim() !== "");
+  const ticketOk = ticket.trim() !== "";
+  const newOk = namesOk && ticketOk;
 
   return (
     <Modal onClose={onClose} title="Neue Buchung" wide>
@@ -953,8 +988,8 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
             <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller" />
           </div>
           <div className="rb-field">
-            <label>Ticketnummer (optional)</label>
-            <input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="z. B. 142" />
+            <label>Ticketnummer *</label>
+            <input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="z. B. 142" style={!ticketOk ? { borderColor: RED } : undefined} />
           </div>
         </div>
 
@@ -968,12 +1003,12 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         </div>
 
         <div className="rb-field">
-          <label>Gäste · Gewicht (kg) erforderlich, Name optional, Kind anhaken</label>
+          <label>Gäste · Name und Gewicht (kg) erforderlich · Kind anhaken</label>
           <div className="rb-pax-rows">
             {Array.from({ length: guests }, (_, i) => (
               <div key={i} className="rb-pax-row">
-                <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} (optional)`}
-                  value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} />
+                <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} *`}
+                  value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} style={!(names[i] || "").trim() ? { borderColor: RED } : undefined} />
                 <input className="rb-pax-w-in" type="number" inputMode="numeric" min="1" placeholder="kg"
                   value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
                 <label className="rb-kid-check"><input type="checkbox" checked={!!kids[i]}
@@ -983,6 +1018,8 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
             <span className="rb-total">Σ {total || 0} kg</span>
           </div>
         </div>
+
+        {(!ticketOk || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Ticketnummer und alle Gästenamen.</div>}
 
         <div className="rb-field">
           <label>Kommentar (optional)</label>
@@ -1082,13 +1119,13 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
         {isJoin ? (
-          <button className="rb-go" disabled={!chosen} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
+          <button className="rb-go" disabled={!chosen || !namesOk} title={!namesOk ? "Alle Gästenamen sind Pflicht" : ""} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
             <UserPlus size={16} /> {guests === 1 ? "Person dazubuchen" : "Personen dazubuchen"}
           </button>
         ) : (
           <>
-            <button className="rb-secondary" disabled={!chosen} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-            <button className="rb-go" disabled={!chosen || !chosenFree} title={chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : ""} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+            <button className="rb-secondary" disabled={!chosen || !newOk} title={!newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
           </>
         )}
       </div>
@@ -1557,9 +1594,9 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
   const [eodExported, setEodExported] = useState(false);
-  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "" });
+  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "", eventName: cfg?.eventName || "" });
   const [savedTexts, setSavedTexts] = useState(false);
-  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle);
+  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle || (texts.eventName || "") !== (cfg.eventName || ""));
   const fileRef = useRef(null);
   const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
   const exportStats = () => {
@@ -1661,9 +1698,11 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
           <div className="rb-field"><label>Untertitel</label>
             <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></div>
         </div>
+        <div className="rb-field"><label>Veranstaltung (für Haftungserklärung auf dem Beladeplan)</label>
+          <input value={texts.eventName} onChange={(e) => { setTexts({ ...texts, eventName: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Open Airport Freiburg 2026" /></div>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
           {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
-          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim() }); setSavedTexts(true); }}>
+          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
             <Check size={15} /> Texte speichern
           </button>
         </div>
