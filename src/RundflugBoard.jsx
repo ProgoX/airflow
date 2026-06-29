@@ -60,6 +60,8 @@ function buildSheetHTML(ac, g, cfg) {
   const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
   const checklist = briefItems.map((t) => `<span class="ck"><i></i>${t}</span>`).join("");
+  const dateOnly = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
+  const sigRows = rows.map((r) => `<div class="sigrow"><div class="who"><b>${esc(r.name)}</b>${r.child ? " (Kind &ndash; Unterschrift der/des Erziehungsberechtigten)" : ""} &nbsp;&middot;&nbsp; Datum: ${dateOnly}</div><div class="line">Unterschrift</div></div>`).join("");
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
 <style>
 *{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0;padding:12mm;}
@@ -84,8 +86,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .back h2{font-size:14pt;margin:0 0 10px;}
 .back p{font-size:9.7pt;line-height:1.5;margin:0 0 8px;text-align:justify;}
 .back .sec{font-weight:bold;}
-.sigblock{margin-top:22px;display:flex;gap:34px;}
-.sigblock div{flex:1;border-top:1px solid #000;padding-top:5px;font-size:9.7pt;}
+.sigsec{margin-top:20px;}
+.sigsec-h{font-size:10pt;font-weight:bold;margin-bottom:4px;}
+.sigrow{margin-top:16px;page-break-inside:avoid;}
+.sigrow .who{font-size:10.5pt;margin-bottom:26px;}
+.sigrow .line{border-top:1px solid #000;padding-top:4px;font-size:8.5pt;color:#333;width:72%;}
 @media print{ body{padding:9mm;} }
 </style></head><body>
 <div class="hd">
@@ -118,10 +123,10 @@ ${g.comment ? `<div class="cmt"><b>Kommentar:</b> ${esc(g.comment)}</div>` : ""}
   <p><span class="sec">2. Haftungsausschluss</span> Die Vereine haften nicht f&uuml;r Sch&auml;den, die dem Passagier w&auml;hrend des Schnupperfluges oder in Zusammenhang mit dem Schnupperflug entstehen, es sei denn, diese Sch&auml;den resultieren aus vors&auml;tzlichem oder grob fahrl&auml;ssigem Verhalten der Vereine oder ihrer Erf&uuml;llungsgehilfen. Dies gilt auch f&uuml;r: &ndash; K&ouml;rperverletzungen &ndash; Sachsch&auml;den &ndash; Verm&ouml;genssch&auml;den</p>
   <p><span class="sec">3. Risiko&uuml;bernahme</span> Der Passagier erkennt an, dass das Fliegen mit einem Flugzeug Risiken birgt, die nicht vollst&auml;ndig ausgeschlossen werden k&ouml;nnen. Der Passagier erkl&auml;rt sich bereit, alle Risiken, die mit dem Schnupperflug verbunden sind, zu &uuml;bernehmen.</p>
   <p><span class="sec">4. Versicherung</span> Die Vereine haben jeweils eine Haftpflichtversicherung abgeschlossen, die bestimmte Risiken abdeckt. Die Details der Versicherung sind dem Passagier auf Anfrage beim jeweils durchf&uuml;hrenden Verein erh&auml;ltlich. Der Passagier wird darauf hingewiesen, dass eine zus&auml;tzliche Versicherung f&uuml;r pers&ouml;nliche Gegenst&auml;nde und eventuelle Sch&auml;den nicht in der Haftpflichtversicherung der Vereine enthalten ist.</p>
-  <p><span class="sec">5. Schlussbestimmungen</span> Sollten einzelne Bestimmungen dieser Erkl&auml;rung unwirksam sein, bleibt die Wirksamkeit der &uuml;brigen Bestimmungen unber&uuml;hrt. Mit der Buchung des Schnupperfluges erkl&auml;rt der Passagier, diese Haftungsbeschr&auml;nkungserkl&auml;rung gelesen und verstanden zu haben, und akzeptiert die darin enthaltenen Bedingungen. Die Annahme erfolgt durch Unterschrift im jeweiligen Gast-Feld auf der Vorderseite dieses Formulars. Bei minderj&auml;hrigen Passagieren ist die Unterschrift eines/einer Erziehungsberechtigten erforderlich.</p>
-  <div class="sigblock">
-    <div>Ort, Datum</div>
-    <div>Unterschrift Passagier / bei Minderj&auml;hrigen Erziehungsberechtigte(r)</div>
+  <p><span class="sec">5. Schlussbestimmungen</span> Sollten einzelne Bestimmungen dieser Erkl&auml;rung unwirksam sein, bleibt die Wirksamkeit der &uuml;brigen Bestimmungen unber&uuml;hrt. Mit der Buchung des Schnupperfluges erkl&auml;rt der Passagier, diese Haftungsbeschr&auml;nkungserkl&auml;rung gelesen und verstanden zu haben, und akzeptiert die darin enthaltenen Bedingungen. Die Annahme erfolgt durch Unterschrift im jeweiligen Gast-Feld auf diesem Formular. Bei minderj&auml;hrigen Passagieren ist die Unterschrift eines/einer Erziehungsberechtigten erforderlich.</p>
+  <div class="sigsec">
+    <div class="sigsec-h">Unterschriften &ndash; jeder Gast unterschreibt separat (bei Minderj&auml;hrigen die/der Erziehungsberechtigte):</div>
+    ${sigRows}
   </div>
 </div>
 </body></html>`;
