@@ -2108,11 +2108,28 @@ const CSS = `
 .rb-role-pill{display:inline-flex;align-items:center;font-family:'JetBrains Mono';font-size:10.5px;font-weight:700;border-radius:6px;padding:2px 8px;}
 .rb-role-select{width:auto;padding:7px 10px;font-size:12.5px;}
 @media (max-width:760px){
-  .rb-header{gap:12px;padding:13px 15px;}
-  .rb-stats{order:3;width:100%;}
-  .rb-grid{grid-template-columns:1fr;padding:14px 15px;}
+  .rb-header{gap:10px;padding:11px 13px;}
+  .rb-brand h1{font-size:18px;}
+  .rb-stats{order:6;width:100%;margin-left:0;}
+  .rb-actions{flex-wrap:wrap;gap:8px;justify-content:flex-end;}
+  .rb-grid{grid-template-columns:1fr;padding:13px 13px;}
   .rb-ac-list,.rb-grid3{grid-template-columns:1fr;}
   .rb-split{grid-template-columns:1fr;}
-  .rb-action{flex-basis:104px;}
+  .rb-action{flex-basis:96px;}
+  .rb-clock{font-size:17px;padding:7px 12px;}
+  .rb-primary{font-size:13px;padding:0 13px;height:40px;}
+  .rb-icon-btn{width:40px;height:40px;}
+  .rb-viewtoggle button{padding:7px 9px;font-size:11.5px;}
+}
+@media (max-width:440px){
+  .rb-brand p{display:none;}
+  .rb-clock-lt{display:none;}
+  .rb-counter{display:none;}
+  .rb-actions{width:100%;justify-content:space-between;}
+  .rb-presence-pop{right:0;left:auto;max-width:82vw;}
+  .rb-backdrop{padding:8px;}
+  .rb-modal,.rb-modal.wide{max-width:100%;}
+  .rb-modal-scroll{padding:14px 14px;}
+  .rb-modal-head{padding:13px 15px;}
 }
 `;
