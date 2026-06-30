@@ -1,15 +1,16 @@
-# Eigene Domain eintragen (muss per DNS auf den Server zeigen):
-rundflug.example.com {
+# Subdomain muss per DNS (A-Record) auf diesen Server zeigen.
+airflow.akaflieg-freiburg.de {
     encode gzip
+
+    # Sicherheits-Header (HSTS nur über HTTPS; ergänzt die Header aus dem Node-Server)
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
 
     # WebSocket wird von Caddy automatisch durchgereicht (Upgrade-Handling inklusive).
     reverse_proxy board:3000
-
-    # ── EMPFOHLEN: Passwortschutz, da Gästedaten (Namen/Gewichte) gespeichert werden ──
-    # Hash erzeugen mit:  docker run --rm caddy:2 caddy hash-password --plaintext 'DEINPASSWORT'
-    # Dann die nächsten Zeilen einkommentieren und <BCRYPT-HASH> einsetzen:
-    #
-    # basicauth {
-    #     dispatcher <BCRYPT-HASH>
-    # }
 }

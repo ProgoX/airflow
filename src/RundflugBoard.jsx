@@ -429,7 +429,7 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
               <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="z. B. max.mueller" />
             </div>
             <div className="rb-field"><label>Passwort</label>
-              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="mind. 4 Zeichen" />
+              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="mind. 8 Zeichen" />
             </div>
           </div>
           <div className="rb-field" style={{ maxWidth: 220 }}><label>Rolle</label>
@@ -453,7 +453,7 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
 /* ================================================================== */
 /*  Change Password Modal                                             */
 /* ================================================================== */
-function ChangePasswordModal({ userId, username, onClose }) {
+function ChangePasswordModal({ userId, username, onClose, forced, onDone }) {
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [error, setError] = useState("");
@@ -461,7 +461,7 @@ function ChangePasswordModal({ userId, username, onClose }) {
 
   const submit = async () => {
     if (pw !== pw2) { setError("Passwörter stimmen nicht überein"); return; }
-    if (pw.length < 4) { setError("Mindestens 4 Zeichen"); return; }
+    if (pw.length < 8) { setError("Mindestens 8 Zeichen"); return; }
     setError("");
     const r = await apiFetch(`/api/users/${userId}/password`, { method: "PUT", body: { newPassword: pw } });
     const data = await r.json();
@@ -470,12 +470,13 @@ function ChangePasswordModal({ userId, username, onClose }) {
   };
 
   return (
-    <Modal onClose={onClose} title={`Passwort ändern · ${username}`} accent="#F5B544">
+    <Modal onClose={forced ? () => {} : onClose} title={`Passwort ändern · ${username}`} accent="#F5B544">
+      {forced && !done && <div className="rb-empty2" style={{ marginBottom: 4 }}><AlertTriangle size={14} /> Bitte vergib zuerst ein eigenes Passwort, um fortzufahren.</div>}
       {done ? (
         <div style={{ textAlign: "center", padding: "20px 0" }}>
           <Check size={32} style={{ color: STATUS.frei.color }} />
           <p style={{ marginTop: 12, color: "var(--txt2)" }}>Passwort erfolgreich geändert.</p>
-          <button className="rb-go" style={{ marginTop: 16 }} onClick={onClose}>Fertig</button>
+          <button className="rb-go" style={{ marginTop: 16 }} onClick={() => (forced && onDone ? onDone() : onClose())}>Fertig</button>
         </div>
       ) : (
         <>
@@ -489,7 +490,7 @@ function ChangePasswordModal({ userId, username, onClose }) {
             {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
           </div>
           <div className="rb-modal-foot">
-            <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
+            {!forced && <button className="rb-ghost" onClick={onClose}>Abbrechen</button>}
             <button className="rb-go" onClick={submit}><Check size={16} /> Speichern</button>
           </div>
         </>
@@ -524,6 +525,7 @@ export default function RundflugBoard() {
   const [showFleet, setShowFleet] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   const [changePwFor, setChangePwFor] = useState(null); // {userId, username}
+  const [mustChange, setMustChange] = useState(false);
 
   const wsRef = useRef(null);
   const queueRef = useRef([]);
@@ -640,9 +642,17 @@ export default function RundflugBoard() {
   if (authStatus === "login") {
     return <LoginPage onLogin={(data) => {
       setRole(data.role); setUsername(data.username); setUserId(data.userId);
+      if (data.mustChange) setMustChange(true);
       setAuthStatus("ws-connecting");
       setTimeout(() => setAuthStatus("connecting"), 50);
     }} />;
+  }
+  if (mustChange) {
+    return (
+      <div className="rb-root rb-login-bg"><style>{CSS}</style>
+        <ChangePasswordModal userId={userId} username={username} forced onClose={() => {}} onDone={() => setMustChange(false)} />
+      </div>
+    );
   }
   // waiting for WS to confirm
   if (!fleet) return (

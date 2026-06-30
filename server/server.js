@@ -56,6 +56,7 @@ if (!users || users.length === 0) {
     username: "admin",
     passwordHash: hashPwd("admin"),
     role: "admin",
+    mustChangePassword: true,
     createdAt: new Date().toISOString(),
   }];
   saveUsers(users);
@@ -163,7 +164,33 @@ function mayPerform(role, type) {
 /*  HTTP / REST                                                       */
 /* ================================================================== */
 const app = express();
+app.set("trust proxy", 1); // hinter Caddy: echte Client-IP aus X-Forwarded-For
 app.use(express.json({ limit: "1mb" }));
+
+// Sicherheits-Header (HSTS setzt zusätzlich Caddy über HTTPS)
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
+  next();
+});
+
+// Brute-Force-Schutz für /api/login (pro IP)
+const LOGIN_MAX = 8, LOGIN_WINDOW = 15 * 60 * 1000, LOGIN_LOCK = 15 * 60 * 1000;
+const loginFails = new Map(); // ip -> { count, first, lockedUntil }
+const loginBlockedSec = (ip) => {
+  const e = loginFails.get(ip);
+  return (e && e.lockedUntil > Date.now()) ? Math.ceil((e.lockedUntil - Date.now()) / 1000) : 0;
+};
+const noteLoginFail = (ip) => {
+  const now = Date.now();
+  let e = loginFails.get(ip);
+  if (!e || now - e.first > LOGIN_WINDOW) e = { count: 0, first: now, lockedUntil: 0 };
+  e.count++;
+  if (e.count >= LOGIN_MAX) e.lockedUntil = now + LOGIN_LOCK;
+  loginFails.set(ip, e);
+};
 
 // Auth-Middleware: erwartet "Authorization: Bearer <token>"
 function auth(req, res, next) {
@@ -185,13 +212,18 @@ app.get("/api/branding", (_req, res) => {
 });
 
 app.post("/api/login", (req, res) => {
+  const ip = req.ip || "?";
+  const wait = loginBlockedSec(ip);
+  if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
   const { username, password } = req.body || {};
   const u = findByName(username);
   if (!u || !verifyPwd(password, u.passwordHash)) {
+    noteLoginFail(ip);
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
   }
+  loginFails.delete(ip);
   const token = createSession(u.id);
-  res.json({ token, role: u.role, username: u.username, userId: u.id });
+  res.json({ token, role: u.role, username: u.username, userId: u.id, mustChange: !!u.mustChangePassword });
 });
 
 app.post("/api/logout", auth, (req, res) => {
@@ -213,6 +245,7 @@ app.post("/api/users", auth, requireAdmin, (req, res) => {
     username: String(username).trim(),
     passwordHash: hashPwd(password),
     role,
+    mustChangePassword: true,
     createdAt: new Date().toISOString(),
   };
   users.push(u);
@@ -247,16 +280,18 @@ app.put("/api/users/:id/role", auth, requireAdmin, (req, res) => {
 
 app.put("/api/users/:id/password", auth, (req, res) => {
   const { newPassword } = req.body || {};
-  // Admin darf jedes Passwort ändern; sonst nur das eigene
-  if (req.user.role !== "admin" && req.user.id !== req.params.id) {
+  const selfChange = req.user.id === req.params.id;
+  if (req.user.role !== "admin" && !selfChange) {
     return res.status(403).json({ error: "Nicht erlaubt" });
   }
-  if (!newPassword || String(newPassword).length < 4) {
-    return res.status(400).json({ error: "Mindestens 4 Zeichen" });
+  if (!newPassword || String(newPassword).length < 8) {
+    return res.status(400).json({ error: "Mindestens 8 Zeichen" });
   }
   const u = findUser(req.params.id);
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
   u.passwordHash = hashPwd(newPassword);
+  // selbst gewählt -> erledigt; Admin setzt für anderen -> der/die muss beim nächsten Login ändern
+  u.mustChangePassword = selfChange ? false : true;
   saveUsers(users);
   res.json({ ok: true });
 });
