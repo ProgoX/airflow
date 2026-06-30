@@ -1,0 +1,9 @@
+# Airflow PHP-Variante – Routing & Auth-Header
+RewriteEngine On
+
+# Authorization-Header (Bearer-Token) an PHP durchreichen
+RewriteCond %{HTTP:Authorization} ^(.+)$
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
+
+# Alle /api/...-Anfragen auf den Front-Controller leiten
+RewriteRule ^api/(.*)$ api.php?__route=$1 [QSA,L]

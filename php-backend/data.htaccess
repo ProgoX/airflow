@@ -1,0 +1,3 @@
+# In den data-Ordner kopieren als .htaccess – verhindert direkten Web-Zugriff auf JSON
+Require all denied
+Deny from all

@@ -525,8 +525,10 @@ export default function RundflugBoard() {
   const [showUsers, setShowUsers] = useState(false);
   const [changePwFor, setChangePwFor] = useState(null); // {userId, username}
 
-  const wsRef = useRef(null);
-  const queueRef = useRef([]);
+  const versionRef = useRef(0);
+  const fleetRef = useRef(null);
+  const cfgRef = useRef(DEFAULT_CONFIG);
+  const pendingRef = useRef(0);
 
   const canDispatch = role === "admin" || role === "dispatch";
   const canBook = canDispatch || role === "kasse";
@@ -539,56 +541,70 @@ export default function RundflugBoard() {
     setRole(sessionStorage.getItem("rb_role"));
     setUsername(sessionStorage.getItem("rb_username"));
     setUserId(sessionStorage.getItem("rb_userId"));
-    // WS connection will confirm or reject
+    // Polling confirms or rejects
   }, []);
 
-  // WebSocket
+  useEffect(() => { fleetRef.current = fleet; }, [fleet]);
+  useEffect(() => { cfgRef.current = cfg; }, [cfg]);
+
+  // Live-Sync per HTTP-Polling (PHP-Backend, kein WebSocket)
   useEffect(() => {
     if (authStatus === "login") return; // not yet authenticated
-    let stop = false, ws;
-    const connect = () => {
-      if (stop) return;
-      const token = sessionStorage.getItem("rb_token") || "";
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      const base = import.meta.env?.DEV ? "ws://localhost:3000" : `${proto}://${location.host}`;
-      ws = new WebSocket(`${base}?token=${encodeURIComponent(token)}`);
-      wsRef.current = ws;
-      ws.onopen = () => { setConnected(true); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
-      ws.onmessage = (e) => {
-        try {
-          const m = JSON.parse(e.data);
-          if (m.type === "authError") {
-            sessionStorage.clear();
-            setAuthStatus("login");
-            setFleet(null);
-            stop = true;
-            ws.close();
-            return;
-          }
-          if (m.type === "presence") { setPresence(m.users || []); return; }
-          if (m.type === "state") {
-            setFleet(m.fleet);
-            if (m.config) setCfg(m.config);
-            if (m.role) { setRole(m.role); setUsername(m.username); setUserId(m.userId); }
-            setAuthStatus("ready");
-          }
-        } catch (_) {}
-      };
-      ws.onclose = () => { setConnected(false); if (!stop) setTimeout(connect, 1500); };
-      ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    let stop = false;
+    const applyState = (m) => {
+      if (m.version !== versionRef.current) {
+        versionRef.current = m.version;
+        setFleet(m.fleet); fleetRef.current = m.fleet;
+        if (m.config) { setCfg(m.config); cfgRef.current = m.config; }
+      }
+      if (m.role) { setRole(m.role); setUsername(m.username); setUserId(m.userId); }
+      setAuthStatus("ready");
+      setConnected(true);
     };
-    connect();
-    return () => { stop = true; try { ws && ws.close(); } catch (_) {} };
+    const poll = async () => {
+      if (stop || pendingRef.current > 0) return;
+      try {
+        const r = await apiFetch("/api/state");
+        if (r.status === 401) { sessionStorage.clear(); setAuthStatus("login"); setFleet(null); stop = true; return; }
+        if (!r.ok) { setConnected(false); return; }
+        applyState(await r.json());
+        if (sessionStorage.getItem("rb_role") === "admin") {
+          try { const pr = await apiFetch("/api/presence"); if (pr.ok) setPresence((await pr.json()).users || []); } catch (_) {}
+        }
+      } catch (_) { setConnected(false); }
+    };
+    poll();
+    const iv = setInterval(poll, 1500);
+    return () => { stop = true; clearInterval(iv); };
   }, [authStatus]);
 
   useEffect(() => { const i = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(i); }, []);
 
   const dispatch = useCallback((action) => {
-    if (isConfigAction(action.type)) setCfg((c) => applyConfig(c, action));
-    else setFleet((f) => (Array.isArray(f) ? applyAction(f, action) : f));
-    const ws = wsRef.current;
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify(action));
-    else queueRef.current.push(action);
+    const curFleet = fleetRef.current, curCfg = cfgRef.current;
+    let nf = curFleet, nc = curCfg;
+    if (isConfigAction(action.type)) nc = applyConfig(curCfg, action);
+    else nf = Array.isArray(curFleet) ? applyAction(curFleet, action) : curFleet;
+    fleetRef.current = nf; cfgRef.current = nc;
+    setFleet(nf); setCfg(nc);
+    (async () => {
+      pendingRef.current++;
+      try {
+        const r = await apiFetch("/api/action", { method: "POST", body: { type: action.type, fleet: nf, config: nc, baseVersion: versionRef.current } });
+        if (r.status === 401) { sessionStorage.clear(); setAuthStatus("login"); return; }
+        const m = await r.json().catch(() => null);
+        if (m && m.version != null) {
+          versionRef.current = m.version;
+          setFleet(m.fleet); fleetRef.current = m.fleet;
+          setCfg(m.config); cfgRef.current = m.config;
+          setConnected(true);
+        } else {
+          // abgelehnt/Fehler -> Server-Stand nachladen
+          try { const sr = await apiFetch("/api/state"); if (sr.ok) { const sm = await sr.json(); versionRef.current = sm.version; setFleet(sm.fleet); fleetRef.current = sm.fleet; setCfg(sm.config); cfgRef.current = sm.config; } } catch (_) {}
+        }
+      } catch (_) { setConnected(false); }
+      finally { pendingRef.current--; }
+    })();
   }, []);
   const saveConfig = (patch) => dispatch({ type: "setConfig", patch });
 
