@@ -1,16 +1,6 @@
-# Subdomain muss per DNS (A-Record) auf diesen Server zeigen.
+# Nur für die Docker-Variante. Subdomain muss per DNS auf diesen Server zeigen.
+# Die Sicherheits-Header (inkl. HSTS über HTTPS) setzt der Node-Server selbst.
 airflow.akaflieg-freiburg.de {
     encode gzip
-
-    # Sicherheits-Header (HSTS nur über HTTPS; ergänzt die Header aus dem Node-Server)
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "no-referrer"
-        -Server
-    }
-
-    # WebSocket wird von Caddy automatisch durchgereicht (Upgrade-Handling inklusive).
     reverse_proxy board:3000
 }
