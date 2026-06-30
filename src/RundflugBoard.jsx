@@ -45,8 +45,8 @@ function buildSheetHTML(ac, g, cfg) {
   const pax = groupPassengers(g);
   const seating = Array.isArray(g.seating) ? g.seating : [];
   const rows = seating.length
-    ? seating.map((x, i) => ({ seat: x.seat, name: (pax[i] && pax[i].name) || `Gast ${i + 1}`, w: x.weight, child: !!(pax[i] && pax[i].child) }))
-    : pax.map((p, i) => ({ seat: `Sitz ${i + 1}`, name: p.name || `Gast ${i + 1}`, w: p.weight, child: !!p.child }));
+    ? seating.map((x, i) => ({ seat: x.seat, name: (pax[i] && pax[i].name) || `Gast ${i + 1}`, w: x.weight, child: !!(pax[i] && pax[i].child), ticket: (pax[i] && pax[i].ticket) || "" }))
+    : pax.map((p, i) => ({ seat: `Sitz ${i + 1}`, name: p.name || `Gast ${i + 1}`, w: p.weight, child: !!p.child, ticket: p.ticket || "" }));
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const dt = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -57,11 +57,11 @@ function buildSheetHTML(ac, g, cfg) {
   const overW = total > mtow;
   const cgOk = cg != null && cg >= fwd && cg <= aft;
   const ev = cfg && cfg.eventName ? esc(cfg.eventName) : "__________________________";
-  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
+  const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td>${esc(r.ticket)}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
   const checklist = briefItems.map((t) => `<span class="ck"><i></i>${t}</span>`).join("");
   const dateOnly = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
-  const sigRows = rows.map((r) => `<div class="sigrow"><div class="who"><b>${esc(r.name)}</b>${r.child ? " (Kind &ndash; Unterschrift der/des Erziehungsberechtigten)" : ""} &nbsp;&middot;&nbsp; Datum: ${dateOnly}</div><div class="line">Unterschrift</div></div>`).join("");
+  const sigRows = rows.map((r) => `<div class="sigrow"><div class="who"><b>${esc(r.name)}</b>${r.ticket ? " &middot; Ticket #" + esc(r.ticket) : ""}${r.child ? " (Kind &ndash; Unterschrift der/des Erziehungsberechtigten)" : ""} &nbsp;&middot;&nbsp; Datum: ${dateOnly}</div><div class="line">Unterschrift</div></div>`).join("");
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Beladeplan ${esc(ac.reg)}</title>
 <style>
 *{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#000;margin:0;padding:12mm;}
@@ -99,13 +99,13 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 </div>
 <div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
 <table>
-  <thead><tr><th>Sitz</th><th>Name</th><th class="num">Gewicht</th></tr></thead>
+  <thead><tr><th>Sitz</th><th>Name</th><th>Ticket</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
     ${guestRows}
-    <tr><td colspan="2">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
-    <tr><td colspan="2">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
-    <tr><td colspan="2">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
-    <tr class="tot"><td colspan="2">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
+    <tr><td colspan="3">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
+    <tr><td colspan="3">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
+    <tr><td colspan="3">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
+    <tr class="tot"><td colspan="3">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
   </tbody>
 </table>
 <div class="box">
@@ -888,7 +888,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
-  const [ticket, setTicket] = useState("");
+  const [tickets, setTickets] = useState(Array(maxCap).fill(""));
   const [weights, setWeights] = useState(Array(maxCap).fill(""));
   const [names, setNames] = useState(Array(maxCap).fill(""));
   const [kids, setKids] = useState(Array(maxCap).fill(false));
@@ -959,11 +959,12 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const chosen = options.find((o) => o.key === selKey);
   const chosenFree = chosen && chosen.kind === "new" && chosen.ac.status === "frei" && !chosen.ac.active && !activeBlock(chosen.ac, Date.now());
 
+  const ticketSummary = (ps) => ps.map((p) => p.ticket).filter(Boolean).join(", ");
   const makeNewGroup = () => {
     const e = chosen.ev, ac = chosen.ac;
-    const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i] }));
+    const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i], ticket: (tickets[i] || "").trim() }));
     return {
-      id: uid(), name: label.trim(), label: label.trim(), ticket: ticket.trim(), comment: comment.trim(), createdTs: Date.now(),
+      id: uid(), name: label.trim(), label: label.trim(), ticket: ticketSummary(passengers), comment: comment.trim(), createdTs: Date.now(),
       guests, weights: w, passengers,
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
@@ -974,9 +975,10 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const makeJoinGroup = () => {
     const e = chosen.ev, g = chosen.group;
     const exP = groupPassengers(g);
-    const newP = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${g.guests + i + 1}`, weight: wt, child: !!kids[i] }));
+    const newP = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${g.guests + i + 1}`, weight: wt, child: !!kids[i], ticket: (tickets[i] || "").trim() }));
     const passengers = [...exP, ...newP];
     return { ...g, guests: passengers.length, weights: passengers.map((p) => p.weight), passengers,
+      ticket: ticketSummary(passengers),
       comment: comment.trim() || g.comment || "",
       totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating };
   };
@@ -984,21 +986,15 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
   const reason = (st) => ({ cap: "Kapazität", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
   const isJoin = chosen && chosen.kind === "join";
   const namesOk = names.slice(0, guests).every((n) => (n || "").trim() !== "");
-  const ticketOk = ticket.trim() !== "";
-  const newOk = namesOk && ticketOk;
+  const ticketsOk = tickets.slice(0, guests).every((t) => (t || "").trim() !== "");
+  const newOk = namesOk && ticketsOk;
 
   return (
     <Modal onClose={onClose} title="Neue Buchung" wide>
       <div className="rb-form">
-        <div className="rb-split">
-          <div className="rb-field">
-            <label>Name (optional)</label>
-            <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller" />
-          </div>
-          <div className="rb-field">
-            <label>Ticketnummer *</label>
-            <input value={ticket} onChange={(e) => setTicket(e.target.value)} placeholder="z. B. 142" style={!ticketOk ? { borderColor: RED } : undefined} />
-          </div>
+        <div className="rb-field">
+          <label>Name der Buchung (optional)</label>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller" />
         </div>
 
         <div className="rb-field">
@@ -1011,12 +1007,14 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
         </div>
 
         <div className="rb-field">
-          <label>Gäste · Name und Gewicht (kg) erforderlich · Kind anhaken</label>
+          <label>Gäste · Name, Ticketnummer und Gewicht (kg) je Gast erforderlich · Kind anhaken</label>
           <div className="rb-pax-rows">
             {Array.from({ length: guests }, (_, i) => (
               <div key={i} className="rb-pax-row">
                 <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} *`}
                   value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} style={!(names[i] || "").trim() ? { borderColor: RED } : undefined} />
+                <input className="rb-pax-ticket-in" placeholder="Ticket *"
+                  value={tickets[i] || ""} onChange={(e) => { const a = [...tickets]; a[i] = e.target.value; setTickets(a); }} style={!(tickets[i] || "").trim() ? { borderColor: RED } : undefined} />
                 <input className="rb-pax-w-in" type="number" inputMode="numeric" min="1" placeholder="kg"
                   value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
                 <label className="rb-kid-check"><input type="checkbox" checked={!!kids[i]}
@@ -1027,7 +1025,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
           </div>
         </div>
 
-        {(!ticketOk || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Ticketnummer und alle Gästenamen.</div>}
+        {(!ticketsOk || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
 
         <div className="rb-field">
           <label>Kommentar (optional)</label>
@@ -1127,7 +1125,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
         {isJoin ? (
-          <button className="rb-go" disabled={!chosen || !namesOk} title={!namesOk ? "Alle Gästenamen sind Pflicht" : ""} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
+          <button className="rb-go" disabled={!chosen || !namesOk || !ticketsOk} title={(!namesOk || !ticketsOk) ? "Name und Ticketnummer je Gast sind Pflicht" : ""} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
             <UserPlus size={16} /> {guests === 1 ? "Person dazubuchen" : "Personen dazubuchen"}
           </button>
         ) : (
@@ -1408,7 +1406,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           <div className="rb-pass-list">
             {passengers.map((p, i) => (
               <span key={p.id || i} className="rb-pass-item">
-                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.child ? " · Kind" : ""}</span>
+                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.ticket ? ` · #${p.ticket}` : ""}{p.child ? " · Kind" : ""}</span>
                 <span className="rb-pass-weight">{p.weight} kg</span>
                 {canEditPassengers && passengers.length > 1 && (
                           <button className="rb-pass-del" title="Entfernen" onClick={() => {
@@ -2036,7 +2034,8 @@ const CSS = `
 .rb-pax-rows{display:flex;flex-direction:column;gap:7px;}
 .rb-pax-row{display:flex;gap:8px;align-items:center;}
 .rb-pax-row .rb-pax-name-in{flex:1 1 auto;min-width:0;width:auto;}
-.rb-pax-row .rb-pax-w-in{flex:0 0 84px;width:84px;}
+.rb-pax-row .rb-pax-ticket-in{flex:0 0 92px;width:92px;}
+.rb-pax-row .rb-pax-w-in{flex:0 0 76px;width:76px;}
 .rb-kid-check{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--txt2);white-space:nowrap;cursor:pointer;}
 .rb-kid-check input{width:auto;margin:0;}
 .rb-comment{width:100%;resize:vertical;font-family:inherit;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--txt);}
