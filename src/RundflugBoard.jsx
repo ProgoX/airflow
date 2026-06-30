@@ -600,7 +600,7 @@ export default function RundflugBoard() {
     const ac = fleet.find((a) => a.id === id);
     const grp = ac ? (gId ? ac.backlog.find((x) => x.id === gId) : ac.backlog[0]) : null;
     pullToBriefing(id, gId);
-    printForBriefing(ac, grp);
+    if (cfg.autoPrint !== false) printForBriefing(ac, grp);
   };
   const takeoff = (id) => dispatch({ type: "takeoff", acId: id, ts: Date.now() });
   const land = (id) => dispatch({ type: "land", acId: id, ts: Date.now() });
@@ -742,7 +742,7 @@ export default function RundflugBoard() {
 
       {booking && (
         <BookingModal fleet={fleet} preselect={bookingFor} onClose={() => setBooking(false)}
-          onStartNow={(id, g) => { startNow(id, g); const ac = fleet.find((a) => a.id === id); printForBriefing(ac, g); setBooking(false); }}
+          onStartNow={(id, g) => { startNow(id, g); const ac = fleet.find((a) => a.id === id); if (cfg.autoPrint !== false) printForBriefing(ac, g); setBooking(false); }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
@@ -825,11 +825,6 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
                     <Check size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "ok"}
                   </span>
                 </div>
-              )}
-              {showFreeSeats && (
-                <span className="rb-free-seats" style={{ color: AMBER, borderColor: AMBER + "55" }}>
-                  <Plus size={10} /> {freeSeats} {freeSeats === 1 ? "Platz frei" : "Plätze frei"}
-                </span>
               )}
             </>
           ) : <div className="rb-empty">Kein aktiver Flug</div>}
@@ -924,7 +919,7 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
       if (ac.status === "aus") continue;
       if (activeBlock(ac, nowMs)) continue;
       const fillable = [];
-      if (ac.active && ac.status === "briefing") fillable.push({ where: "active", groupId: undefined, g: ac.active });
+      // Dazubuchen nur zu wartenden Backlog-Gruppen – nicht zu Fliegern im Briefing/Flug
       for (const bg of ac.backlog) fillable.push({ where: "backlog", groupId: bg.id, g: bg });
       for (const f of fillable) {
         const free = capOf(ac) - f.g.guests;
@@ -1704,6 +1699,9 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
         </div>
         <div className="rb-field"><label>Veranstaltung (für Haftungserklärung auf dem Beladeplan)</label>
           <input value={texts.eventName} onChange={(e) => { setTexts({ ...texts, eventName: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Open Airport Freiburg 2026" /></div>
+        <label className="rb-kid-check" style={{ marginTop: 10 }}>
+          <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
+        </label>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
           {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
           <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
