@@ -6,3 +6,6 @@ data/board.json
 # Laufzeitdaten (nicht versionieren)
 data/users.json
 data/board.json
+data/audit.log
+data/sessions.json
+data/*.tmp

@@ -19,6 +19,13 @@ const ROOT = path.join(__dirname, "..");
 const DIST = path.join(ROOT, "dist");
 const DATA = path.join(ROOT, "data", "board.json");
 const USERS_FILE = path.join(ROOT, "data", "users.json");
+const AUDIT_FILE = path.join(ROOT, "data", "audit.log");
+function audit(event, info = {}) {
+  try {
+    fs.mkdirSync(path.dirname(AUDIT_FILE), { recursive: true });
+    fs.appendFileSync(AUDIT_FILE, JSON.stringify({ ts: new Date().toISOString(), event, ...info }) + "\n");
+  } catch (_) {}
+}
 const PORT = process.env.PORT || 3000;
 
 /* ================================================================== */
@@ -46,7 +53,9 @@ function loadUsers() {
 }
 function saveUsers(list) {
   fs.mkdirSync(path.dirname(USERS_FILE), { recursive: true });
-  fs.writeFileSync(USERS_FILE, JSON.stringify(list, null, 2));
+  const tmp = USERS_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
+  fs.renameSync(tmp, USERS_FILE);
 }
 
 let users = loadUsers();
@@ -117,7 +126,9 @@ function persist() {
   saveTimer = setTimeout(() => {
     try {
       fs.mkdirSync(path.dirname(DATA), { recursive: true });
-      fs.writeFileSync(DATA, JSON.stringify(state));
+      const tmp = DATA + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(state));
+      fs.renameSync(tmp, DATA);
     } catch (e) { console.error("Speichern fehlgeschlagen:", e.message); }
   }, 300);
 }
@@ -200,6 +211,12 @@ function auth(req, res, next) {
   const token = h.startsWith("Bearer ") ? h.slice(7) : "";
   const u = sessionUser(token);
   if (!u) return res.status(401).json({ error: "Nicht angemeldet" });
+  if (u.mustChangePassword) {
+    const selfPw = req.method === "PUT" && req.path === `/api/users/${u.id}/password`;
+    if (!selfPw && req.path !== "/api/logout") {
+      return res.status(403).json({ error: "Passwort muss zuerst geändert werden", mustChange: true });
+    }
+  }
   req.user = u;
   req.token = token;
   next();
@@ -221,15 +238,18 @@ app.post("/api/login", (req, res) => {
   const u = findByName(username);
   if (!u || !verifyPwd(password, u.passwordHash)) {
     noteLoginFail(ip);
+    audit("login_fail", { user: String(username || "").slice(0, 40), ip });
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
   }
   loginFails.delete(ip);
   const token = createSession(u.id);
+  audit("login", { user: u.username, role: u.role, ip });
   res.json({ token, role: u.role, username: u.username, userId: u.id, mustChange: !!u.mustChangePassword });
 });
 
 app.post("/api/logout", auth, (req, res) => {
   sessions.delete(req.token);
+  audit("logout", { user: req.user.username });
   res.json({ ok: true });
 });
 
@@ -252,6 +272,7 @@ app.post("/api/users", auth, requireAdmin, (req, res) => {
   };
   users.push(u);
   saveUsers(users);
+  audit("user_create", { by: req.user.username, target: u.username, role });
   res.status(201).json(publicUser(u));
 });
 
@@ -264,6 +285,7 @@ app.delete("/api/users/:id", auth, requireAdmin, (req, res) => {
   saveUsers(users);
   // Sessions des gelöschten Benutzers beenden
   for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t);
+  audit("user_delete", { by: req.user.username, target: u.username });
   res.json({ ok: true });
 });
 
@@ -277,6 +299,7 @@ app.put("/api/users/:id/role", auth, requireAdmin, (req, res) => {
   }
   u.role = role;
   saveUsers(users);
+  audit("user_role", { by: req.user.username, target: u.username, role });
   res.json({ ok: true });
 });
 
@@ -295,6 +318,7 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   // selbst gewählt -> erledigt; Admin setzt für anderen -> der/die muss beim nächsten Login ändern
   u.mustChangePassword = selfChange ? false : true;
   saveUsers(users);
+  audit("user_password", { by: req.user.username, target: u.username, self: selfChange });
   res.json({ ok: true });
 });
 
@@ -331,41 +355,41 @@ function broadcastPresence() {
   wss.clients.forEach((c) => { if (c.readyState === 1 && c._user && c._user.role === "admin") c.send(msg); });
 }
 
-wss.on("connection", (ws, req) => {
-  let token = "";
-  try {
-    const url = new URL(req.url, "http://localhost");
-    token = url.searchParams.get("token") || "";
-  } catch (_) {}
-  const user = sessionUser(token);
-  if (!user) {
-    try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {}
-    ws.close();
-    return;
-  }
-  ws.role = user.role;
-  ws._user = { username: user.username, role: user.role, userId: user.id };
-
-  // Initialer Zustand inkl. Identität (Client setzt Rolle/Name daraus)
-  ws.send(JSON.stringify({
-    type: "state", fleet: state.fleet, config: state.config,
-    role: user.role, username: user.username, userId: user.id,
-  }));
-  broadcastPresence();
-  ws.on("close", () => broadcastPresence());
+wss.on("connection", (ws) => {
+  let authed = false, token = "";
+  // Token nicht mehr in der URL – Client schickt {type:"auth", token} als erste Nachricht.
+  const authTimer = setTimeout(() => { if (!authed) { try { ws.close(); } catch (_) {} } }, 5000);
+  ws.on("close", () => { clearTimeout(authTimer); if (authed) broadcastPresence(); });
 
   ws.on("message", (data) => {
-    let action;
-    try { action = JSON.parse(data); } catch (_) { return; }
-    if (!action || typeof action.type !== "string") return;
-    // Token kann zwischenzeitlich abgelaufen sein
+    let m;
+    try { m = JSON.parse(data); } catch (_) { return; }
+    if (!m || typeof m.type !== "string") return;
+
+    if (!authed) {
+      if (m.type !== "auth" || typeof m.token !== "string") { ws.close(); return; }
+      const user = sessionUser(m.token);
+      if (!user) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
+      authed = true; token = m.token; clearTimeout(authTimer);
+      ws.role = user.role;
+      ws._user = { username: user.username, role: user.role, userId: user.id };
+      ws.send(JSON.stringify({
+        type: "state", fleet: state.fleet, config: state.config,
+        role: user.role, username: user.username, userId: user.id,
+      }));
+      broadcastPresence();
+      return;
+    }
+
     const u = sessionUser(token);
     if (!u) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
-    if (!mayPerform(u.role, action.type)) return; // unerlaubt -> ignorieren
-    if (isConfigAction(action.type)) state.config = applyConfig(state.config, action);
-    else state.fleet = applyAction(state.fleet, action);
+    if (u.mustChangePassword) return;                 // bis Passwortwechsel keine Aktionen
+    if (!mayPerform(u.role, m.type)) return;          // unerlaubt -> ignorieren
+    if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
+    else state.fleet = applyAction(state.fleet, m);
     persist();
     broadcast();
+    audit("action", { user: u.username, role: u.role, type: m.type, acId: m.acId });
   });
 });
 

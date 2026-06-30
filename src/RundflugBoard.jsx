@@ -553,9 +553,9 @@ export default function RundflugBoard() {
       const token = sessionStorage.getItem("rb_token") || "";
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const base = import.meta.env?.DEV ? "ws://localhost:3000" : `${proto}://${location.host}`;
-      ws = new WebSocket(`${base}?token=${encodeURIComponent(token)}`);
+      ws = new WebSocket(base);
       wsRef.current = ws;
-      ws.onopen = () => { setConnected(true); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
+      ws.onopen = () => { setConnected(true); ws.send(JSON.stringify({ type: "auth", token })); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
       ws.onmessage = (e) => {
         try {
           const m = JSON.parse(e.data);
