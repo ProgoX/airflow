@@ -778,8 +778,8 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
   const a = ac.active;
   const cap = capOf(ac);
   const pct = a ? wPct(a.totalKg, a.mtow) : 0;
-  const freeSeats = a ? Math.max(0, cap - a.guests) : 0;
-  const showFreeSeats = a && freeSeats > 0 && cap >= 2;
+  const blFreeSeats = (ac.backlog || []).reduce((m, g) => Math.max(m, cap - (g.guests || 0)), 0);
+  const showFreeSeats = ac.status === "frei" && cap >= 2 && blFreeSeats > 0;
 
   let actionLabel = null, ActionIcon = Plus;
   if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
@@ -827,7 +827,16 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
                 </div>
               )}
             </>
-          ) : <div className="rb-empty">Kein aktiver Flug</div>}
+          ) : (
+            <>
+              <div className="rb-empty">Kein aktiver Flug</div>
+              {showFreeSeats && (
+                <span className="rb-free-seats" style={{ color: AMBER, borderColor: AMBER + "55" }}>
+                  <Plus size={10} /> {blFreeSeats} {blFreeSeats === 1 ? "Platz frei" : "Plätze frei"}
+                </span>
+              )}
+            </>
+          )}
         </div>
         <div className="rb-strip-foot">
           {ac.status !== "aus" && (() => {
