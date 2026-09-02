@@ -175,10 +175,10 @@ function mayPerform(role, type) {
 /*  HTTP / REST                                                       */
 /* ================================================================== */
 const app = express();
-app.set("trust proxy", 1); // hinter Caddy: echte Client-IP aus X-Forwarded-For
+app.set("trust proxy", 1); // hinter dem Webhosting-Proxy: echte Client-IP aus X-Forwarded-For
 app.use(express.json({ limit: "1mb" }));
 
-// Sicherheits-Header (HSTS setzt zusätzlich Caddy über HTTPS)
+// Sicherheits-Header (HSTS wird hier gesetzt, sobald über HTTPS ausgeliefert)
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
