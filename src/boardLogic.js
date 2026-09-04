@@ -48,6 +48,41 @@ export function applyConfig(config, a) {
  * ------------------------------------------------------------------ */
 export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb"];
 
+/* Zahl-Helfer wie im Client (RundflugBoard.num): leere und ungültige
+ * Eingaben werden zu 0, damit aus einem Textfeld nie NaN in die W&B-Werte
+ * gerät. */
+const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
+
+/* ------------------------------------------------------------------ *
+ *  pickEditableAircraft(entwurf) -> Payload für saveAircraft (pure)
+ *  Baut aus dem Editor-Entwurf die Aktions-Nutzlast: id + genau die
+ *  Schlüssel aus AIRCRAFT_EDITABLE_KEYS, Zahlenfelder normalisiert.
+ *  Betriebszustand (status, active, backlog, blocks, cycleStartTs,
+ *  flights, guestsFlown, childrenFlown, flightLog) bleibt bewusst
+ *  draußen – der Editor arbeitet auf einem eingefrorenen Stand und
+ *  würde ihn sonst zurückschreiben. WBEditor.norm() ruft genau das auf.
+ * ------------------------------------------------------------------ */
+export function pickEditableAircraft(d) {
+  const wb = (d && d.wb) || {};
+  const editierbar = {
+    ...d,
+    example: false,
+    cycleMin: num(d.cycleMin) || 40,
+    pilotName: (d.pilotName || "").trim(),
+    pilotPhone: (d.pilotPhone || "").trim(),
+    wb: {
+      ...wb,
+      mtow: num(wb.mtow), emptyW: num(wb.emptyW), emptyArm: num(wb.emptyArm),
+      pilotW: num(wb.pilotW), pilotArm: num(wb.pilotArm), fuelW: num(wb.fuelW), fuelArm: num(wb.fuelArm),
+      cgFwd: num(wb.cgFwd), cgAft: num(wb.cgAft),
+      seats: (wb.seats || []).map((s) => ({ ...s, arm: num(s.arm) })),
+    },
+  };
+  const out = { id: d.id };
+  for (const k of AIRCRAFT_EDITABLE_KEYS) out[k] = editierbar[k];
+  return out;
+}
+
 /* ------------------------------------------------------------------ *
  *  applyAction(fleet, action) -> neue Flotte (pure)
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
@@ -60,7 +95,9 @@ export function applyAction(fleet, a) {
     case "startNow":
       return map(a.acId, (ac) => ({ ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts }));
     case "addBacklog":
-      return map(a.acId, (ac) => ({ ...ac, backlog: [...(ac.backlog || []), a.group] }));
+      // Ohne Gruppe läge ein undefined im Backlog – jede spätere Aktion,
+      // die den Backlog nach g.id durchsucht, würde daran werfen.
+      return a.group ? map(a.acId, (ac) => ({ ...ac, backlog: [...(ac.backlog || []), a.group] })) : fleet;
     case "pullToBriefing":
       return map(a.acId, (ac) => {
         const bl = ac.backlog || [];
@@ -92,26 +129,33 @@ export function applyAction(fleet, a) {
         };
       });
     case "cancelActive":
-      return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...ac.backlog] : ac.backlog }));
+      return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
     case "removeBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
     case "toggleAus":
       return map(a.acId, (ac) => (ac.status === "aus" ? { ...ac, status: "frei" } : ac.active ? ac : { ...ac, status: "aus" }));
     case "addBlock":
-      return map(a.acId, (ac) => ({ ...ac, blocks: [...(ac.blocks || []), a.block] }));
+      // Ohne Sperre gilt dasselbe wie bei addBacklog: kein undefined in
+      // eine Liste legen, die später nach x.id gefiltert wird.
+      return a.block ? map(a.acId, (ac) => ({ ...ac, blocks: [...(ac.blocks || []), a.block] })) : fleet;
     case "removeBlock":
       return map(a.acId, (ac) => ({ ...ac, blocks: (ac.blocks || []).filter((x) => x.id !== a.blockId) }));
     case "saveAircraft":
       // Whitelist statt Ersetzen: nur die editierbaren Felder werden
       // übernommen, fehlende Schlüssel lassen den Bestandswert stehen.
       return fleet.map((ac) => {
-        if (!a.ac || ac.id !== a.ac.id) return ac;
+        // Nur ein Objekt mit id adressiert einen Flieger: eine kaputte
+        // Payload (String, null, ohne id) darf weder werfen noch einen
+        // Flieger treffen, der selbst keine id hat.
+        if (!a.ac || typeof a.ac !== "object" || a.ac.id == null || ac.id !== a.ac.id) return ac;
         const patch = {};
         for (const k of AIRCRAFT_EDITABLE_KEYS) if (k in a.ac) patch[k] = a.ac[k];
         return { ...ac, ...patch };
       });
     case "createAircraft":
-      return [...fleet, a.ac];
+      // Ohne Nutzlast würde ein undefined in der Flotte landen und jede
+      // folgende Aktion zum Absturz bringen.
+      return a.ac ? [...fleet, a.ac] : fleet;
     case "removeAircraft":
       return fleet.filter((ac) => ac.id !== a.acId);
     case "reset":
@@ -134,29 +178,39 @@ export function applyAction(fleet, a) {
           if (!ac.active) return ac;
           return { ...ac, active: { ...ac.active, ...a.group } };
         }
-        return { ...ac, backlog: ac.backlog.map((g) => g.id === a.groupId ? { ...g, ...a.group } : g) };
+        return { ...ac, backlog: (ac.backlog || []).map((g) => g.id === a.groupId ? { ...g, ...a.group } : g) };
       });
     /* ---- Move group across aircraft ---- */
-    case "moveGroup":
+    case "moveGroup": {
       // a: { fromAcId, fromWhere: 'active'|'backlog', groupId?, toAcId, toWhere: 'active'|'backlog', group, ts? }
+      // Eine Gruppe, die bereits in der Luft ist, wird nicht verschoben:
+      // der Flug hat stattgefunden und darf nur über "land" enden (mit
+      // Protokolleintrag und Zählern). Der Reducer verweigert die Aktion,
+      // statt eine Landung zu erfinden – Client und Server rechnen gleich.
+      const fromAc = fleet.find((ac) => ac.id === a.fromAcId);
+      if (a.fromWhere === "active" && fromAc && fromAc.status === "luft") return fleet;
+      // Ohne Gruppe gibt es nichts zu verschieben; sonst landete ein
+      // undefined im Ziel-Backlog bzw. eine leere Gruppe im Briefing.
+      if (!a.group) return fleet;
       return fleet.map((ac) => {
         let r = { ...ac };
         if (r.id === a.fromAcId) {
           if (a.fromWhere === "active") {
             r = { ...r, active: null, status: "frei", cycleStartTs: null };
           } else {
-            r = { ...r, backlog: r.backlog.filter((g) => g.id !== a.groupId) };
+            r = { ...r, backlog: (r.backlog || []).filter((g) => g.id !== a.groupId) };
           }
         }
         if (r.id === a.toAcId) {
           if (a.toWhere === "active") {
             r = { ...r, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts };
           } else {
-            r = { ...r, backlog: [...r.backlog, a.group] };
+            r = { ...r, backlog: [...(r.backlog || []), a.group] };
           }
         }
         return r;
       });
+    }
     default:
       return fleet;
   }

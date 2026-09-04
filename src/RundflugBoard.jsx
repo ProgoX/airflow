@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, AIRCRAFT_EDITABLE_KEYS } from "./boardLogic.js";
+import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft } from "./boardLogic.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -1274,6 +1274,9 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 
   const submit = () => {
     if (!chosen || chosen.ev.state !== "ok") return;
+    // Sicherheitsnetz zum ausgeblendeten Button: eine Gruppe in der Luft
+    // wird nicht verschoben, sonst verschwände der Flug ohne Landung.
+    if (fromWhere === "active" && fromAc.status === "luft") return;
     const ev = chosen.ev;
     const updatedGroup = {
       ...group,
@@ -1450,7 +1453,10 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
               <Printer size={14} /> Beladeplan
             </button>
           )}
-          {canDispatch && (
+          {/* Eine Gruppe in der Luft wird nicht verschoben – sie kann nur
+              landen. Im Briefing (kein Flug stattgefunden) und für
+              Backlog-Gruppen bleibt „Verschieben" erhalten. */}
+          {canDispatch && !(isActive && ac.status === "luft") && (
             <button className="rb-mini" onClick={() => setMoveFor({
               where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
             })}>
@@ -1828,16 +1834,8 @@ function WBEditor({ ac, onCancel, onSave }) {
   // Betriebszustand (status, active, backlog, ... ) bleibt bewusst draußen –
   // der Editor arbeitet auf einem eingefrorenen Stand und würde ihn sonst
   // zurückschreiben. Der Reducer merged zusätzlich über dieselbe Liste.
-  const norm = () => {
-    const editierbar = { ...d, example: false, cycleMin: num(d.cycleMin) || 40, pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
-      mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
-      pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
-      cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
-      seats: d.wb.seats.map((s) => ({ ...s, arm: num(s.arm) })) } };
-    const out = { id: d.id };
-    for (const k of AIRCRAFT_EDITABLE_KEYS) out[k] = editierbar[k];
-    return out;
-  };
+  // Die Payload-Form liegt in boardLogic.js, damit sie testbar ist.
+  const norm = () => pickEditableAircraft(d);
 
   const useful = Math.round(usefulForGuests(d.wb));
   const ok = wbComplete(norm().wb);
