@@ -213,3 +213,11 @@ npm run dev             # Vite-Dev-Server (Port 5173)
 node server/server.js   # parallel der Sync-Server (Port 3000)
 ```
 Im Dev-Modus verbindet sich das Frontend automatisch zu `ws://localhost:3000`.
+
+### Tests
+
+```bash
+npm test                # Node-eigener Testrunner, keine Zusatzpakete
+```
+Automatisiert geprüft werden nur `src/boardLogic.js` und die reinen Helfer
+(Tests unter `test/`). Oberfläche und Server sind Handtest.

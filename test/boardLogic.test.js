@@ -1,0 +1,626 @@
+/* ================================================================== *
+ *  test/boardLogic.test.js  ·  Reducer-Tests für src/boardLogic.js
+ *  Läuft mit dem eingebauten Testrunner: npm test
+ *  Jeder Fall geht über applyPure() – damit ist zugleich geprüft,
+ *  dass applyAction die Eingangsflotte nicht mutiert.
+ * ================================================================== */
+
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  applyAction, applyConfig, seedFleet, uid, seat,
+  DEFAULT_FLEET, DEFAULT_CONFIG, CONFIG_ACTIONS, isConfigAction,
+} from "../src/boardLogic.js";
+import {
+  TS, aircraft, applyPure, block, briefingFleet, byId, flyingFleet, group, logEntry, makeFleet,
+} from "./fixtures.js";
+
+/* ------------------------------------------------------------------ *
+ *  Grundlagen
+ * ------------------------------------------------------------------ */
+describe("Grundlagen", () => {
+  test("seedFleet() liefert die Beispielflotte mit Betriebsfeldern", () => {
+    const fleet = seedFleet();
+    assert.equal(fleet.length, DEFAULT_FLEET.length);
+    for (const ac of fleet) {
+      assert.equal(typeof ac.id, "string");
+      assert.ok(ac.id.length > 0);
+      assert.equal(ac.status, "frei");
+      assert.equal(ac.active, null);
+      assert.deepStrictEqual(ac.backlog, []);
+      assert.deepStrictEqual(ac.blocks, []);
+      assert.deepStrictEqual(ac.flightLog, []);
+      assert.equal(ac.flights, 0);
+      assert.equal(ac.guestsFlown, 0);
+      assert.equal(ac.childrenFlown, 0);
+      assert.equal(ac.example, true);
+    }
+    assert.equal(fleet[0].reg, "D-KEWW");
+  });
+
+  test("seat() setzt Name und Hebelarm mit eigener id", () => {
+    const s = seat("Gast (re)", 0.2);
+    assert.equal(s.name, "Gast (re)");
+    assert.equal(s.arm, 0.2);
+    assert.equal(typeof s.id, "string");
+    assert.ok(s.id.length > 0);
+  });
+
+  test("uid() liefert nichtleere Strings", () => {
+    assert.equal(typeof uid(), "string");
+    assert.ok(uid().length > 0);
+  });
+
+  test("isConfigAction() erkennt nur die Konfigurationsaktionen", () => {
+    assert.deepStrictEqual(CONFIG_ACTIONS, ["setConfig"]);
+    assert.equal(isConfigAction("setConfig"), true);
+    assert.equal(isConfigAction("startNow"), false);
+  });
+
+  test("applyAction gibt eine Nicht-Array-Flotte unverändert zurück", () => {
+    assert.equal(applyAction(null, { type: "startNow", acId: "AC1" }), null);
+    assert.equal(applyAction(undefined, { type: "endOfDay" }), undefined);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  startNow
+ * ------------------------------------------------------------------ */
+describe("startNow", () => {
+  test("setzt die Gruppe direkt ins Briefing", () => {
+    const fleet = makeFleet();
+    const g = group("G9");
+    const out = applyPure(fleet, { type: "startNow", acId: "AC1", group: g, ts: TS.briefing });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.status, "briefing");
+    assert.equal(ac.cycleStartTs, TS.briefing);
+    assert.deepStrictEqual(ac.active, { ...g, briefingTs: TS.briefing });
+    assert.equal(ac.backlog.length, 2, "Backlog bleibt unberührt");
+    assert.deepStrictEqual(byId(out, "AC2"), byId(fleet, "AC2"));
+  });
+
+  test("unbekannte acId lässt die Flotte unverändert", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "startNow", acId: "AC-X", group: group("G9"), ts: TS.briefing });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  addBacklog / removeBacklog
+ * ------------------------------------------------------------------ */
+describe("addBacklog", () => {
+  test("hängt die Gruppe hinten an den Backlog an", () => {
+    const fleet = makeFleet();
+    const g = group("G9");
+    const out = applyPure(fleet, { type: "addBacklog", acId: "AC1", group: g });
+    const ac = byId(out, "AC1");
+    assert.deepStrictEqual(ac.backlog.map((x) => x.id), ["G1", "G2", "G9"]);
+    assert.deepStrictEqual(ac.backlog[2], g);
+    assert.equal(ac.status, "frei");
+  });
+
+  test("unbekannte acId lässt die Flotte unverändert", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "addBacklog", acId: "AC-X", group: group("G9") });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+describe("removeBacklog", () => {
+  test("entfernt die Gruppe mit der passenden id", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeBacklog", acId: "AC1", groupId: "G1" });
+    assert.deepStrictEqual(byId(out, "AC1").backlog.map((x) => x.id), ["G2"]);
+  });
+
+  test("unbekannte groupId lässt den Backlog unverändert", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeBacklog", acId: "AC1", groupId: "G-X" });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  pullToBriefing
+ * ------------------------------------------------------------------ */
+describe("pullToBriefing", () => {
+  test("ohne groupId wird die erste Gruppe des Backlogs geholt", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "pullToBriefing", acId: "AC1", ts: TS.briefing });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.status, "briefing");
+    assert.equal(ac.cycleStartTs, TS.briefing);
+    assert.equal(ac.active.id, "G1");
+    assert.equal(ac.active.briefingTs, TS.briefing);
+    assert.deepStrictEqual(ac.backlog.map((x) => x.id), ["G2"]);
+  });
+
+  test("mit groupId wird genau diese Gruppe geholt", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "pullToBriefing", acId: "AC1", groupId: "G2", ts: TS.briefing });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.active.id, "G2");
+    assert.deepStrictEqual(ac.backlog.map((x) => x.id), ["G1"]);
+  });
+
+  test("leerer Backlog ändert nichts", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "pullToBriefing", acId: "AC2", ts: TS.briefing });
+    assert.deepStrictEqual(out, fleet);
+  });
+
+  test("unbekannte groupId ändert nichts", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "pullToBriefing", acId: "AC1", groupId: "G-X", ts: TS.briefing });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  takeoff
+ * ------------------------------------------------------------------ */
+describe("takeoff", () => {
+  test("setzt Status luft und den Startzeitpunkt", () => {
+    const fleet = briefingFleet();
+    const out = applyPure(fleet, { type: "takeoff", acId: "AC1", ts: TS.takeoff });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.status, "luft");
+    assert.equal(ac.active.takeoffTs, TS.takeoff);
+    assert.equal(ac.active.briefingTs, TS.briefing);
+    assert.equal(ac.cycleStartTs, TS.briefing, "Zykluszeit läuft ab Briefing weiter");
+  });
+
+  test("ohne aktive Gruppe passiert nichts", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "takeoff", acId: "AC1", ts: TS.takeoff });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  land
+ * ------------------------------------------------------------------ */
+describe("land", () => {
+  test("schreibt den Protokolleintrag und zählt Flüge, Gäste und Kinder hoch", () => {
+    const fleet = flyingFleet();
+    const out = applyPure(fleet, { type: "land", acId: "AC1", ts: TS.land });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.status, "frei");
+    assert.equal(ac.active, null);
+    assert.equal(ac.cycleStartTs, null);
+    assert.equal(ac.flights, 3, "2 + 1");
+    assert.equal(ac.guestsFlown, 7, "5 + 2 Gäste");
+    assert.equal(ac.childrenFlown, 2, "1 + 1 Kind");
+    assert.equal(ac.flightLog.length, 2);
+    assert.deepStrictEqual(ac.flightLog[0], logEntry(), "Altbestand bleibt vorn stehen");
+    const g = group("G3");
+    assert.deepStrictEqual(ac.flightLog[1], {
+      ticket: g.ticket,
+      label: g.label,
+      guests: 2,
+      children: 1,
+      createdTs: TS.created,
+      briefingTs: TS.briefing,
+      takeoffTs: TS.takeoff,
+      landTs: TS.land,
+      durationMin: 20,
+    });
+  });
+
+  test("ohne briefingTs greift cycleStartTs als Ersatz", () => {
+    const fleet = makeFleet({
+      status: "luft",
+      active: { ...group("G3"), takeoffTs: TS.takeoff },
+      cycleStartTs: TS.briefing,
+    });
+    const out = applyPure(fleet, { type: "land", acId: "AC1", ts: TS.land });
+    assert.equal(byId(out, "AC1").flightLog[1].briefingTs, TS.briefing);
+  });
+
+  test("ohne aktive Gruppe wird nichts protokolliert und nichts gezählt", () => {
+    const fleet = makeFleet({ status: "aus" });
+    const out = applyPure(fleet, { type: "land", acId: "AC1", ts: TS.land });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.status, "frei");
+    assert.equal(ac.flights, 2);
+    assert.equal(ac.guestsFlown, 5);
+    assert.equal(ac.childrenFlown, 1);
+    assert.equal(ac.flightLog.length, 1);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  cancelActive
+ * ------------------------------------------------------------------ */
+describe("cancelActive", () => {
+  test("back:true legt die Gruppe vorn in den Backlog zurück und löscht den Start", () => {
+    const fleet = flyingFleet();
+    const out = applyPure(fleet, { type: "cancelActive", acId: "AC1", back: true });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.active, null);
+    assert.equal(ac.status, "frei");
+    assert.equal(ac.cycleStartTs, null);
+    assert.deepStrictEqual(ac.backlog.map((x) => x.id), ["G3", "G1", "G2"]);
+    assert.equal(ac.backlog[0].takeoffTs, undefined);
+    assert.equal(ac.backlog[0].briefingTs, TS.briefing, "briefingTs bleibt an der Gruppe hängen");
+    assert.equal(ac.flights, 2, "kein Flug gezählt");
+    assert.equal(ac.flightLog.length, 1, "kein Protokolleintrag");
+  });
+
+  test("back:false verwirft die Gruppe", () => {
+    const fleet = briefingFleet();
+    const out = applyPure(fleet, { type: "cancelActive", acId: "AC1", back: false });
+    const ac = byId(out, "AC1");
+    assert.equal(ac.active, null);
+    assert.equal(ac.status, "frei");
+    assert.deepStrictEqual(ac.backlog.map((x) => x.id), ["G1", "G2"]);
+  });
+
+  test("ohne aktive Gruppe bleibt der Backlog auch bei back:true unverändert", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "cancelActive", acId: "AC1", back: true });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  toggleAus
+ * ------------------------------------------------------------------ */
+describe("toggleAus", () => {
+  test("frei wird aus", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "toggleAus", acId: "AC1" });
+    assert.equal(byId(out, "AC1").status, "aus");
+  });
+
+  test("aus wird wieder frei", () => {
+    const fleet = makeFleet({ status: "aus" });
+    const out = applyPure(fleet, { type: "toggleAus", acId: "AC1" });
+    assert.equal(byId(out, "AC1").status, "frei");
+  });
+
+  test("mit aktiver Gruppe passiert nichts", () => {
+    const fleet = briefingFleet();
+    const out = applyPure(fleet, { type: "toggleAus", acId: "AC1" });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  addBlock / removeBlock
+ * ------------------------------------------------------------------ */
+describe("addBlock", () => {
+  test("hängt die Sperre an", () => {
+    const fleet = makeFleet();
+    const b = block("B2", { start: "14:00", end: "14:20", reason: "Tanken" });
+    const out = applyPure(fleet, { type: "addBlock", acId: "AC1", block: b });
+    assert.deepStrictEqual(byId(out, "AC1").blocks.map((x) => x.id), ["B1", "B2"]);
+    assert.deepStrictEqual(byId(out, "AC1").blocks[1], b);
+  });
+
+  test("funktioniert auch ohne vorhandenes blocks-Feld", () => {
+    const fleet = [aircraft("AC1", { blocks: undefined })];
+    const out = applyPure(fleet, { type: "addBlock", acId: "AC1", block: block("B2") });
+    assert.deepStrictEqual(byId(out, "AC1").blocks.map((x) => x.id), ["B2"]);
+  });
+});
+
+describe("removeBlock", () => {
+  test("entfernt die Sperre mit der passenden id", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeBlock", acId: "AC1", blockId: "B1" });
+    assert.deepStrictEqual(byId(out, "AC1").blocks, []);
+  });
+
+  test("unbekannte blockId lässt die Sperren unverändert", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeBlock", acId: "AC1", blockId: "B-X" });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Flottenverwaltung
+ * ------------------------------------------------------------------ */
+describe("saveAircraft", () => {
+  // Aktuelles Verhalten – wird in AP1/AP2 geändert: a.ac ersetzt das
+  // bestehende Flugzeug vollständig, statt die editierbaren Felder zu mergen.
+  test("ersetzt das Flugzeug vollständig durch die Payload", () => {
+    const fleet = briefingFleet();
+    const payload = { id: "AC1", reg: "D-KEWW", type: "Neuer Typ", cycleMin: 30, wb: fleet[0].wb };
+    const out = applyPure(fleet, { type: "saveAircraft", ac: payload });
+    const ac = byId(out, "AC1");
+    assert.deepStrictEqual(ac, payload);
+    assert.equal(ac.flights, undefined, "Zähler gehen mit der Payload verloren");
+    assert.equal(ac.backlog, undefined, "Backlog geht mit der Payload verloren");
+    assert.equal(ac.active, undefined, "aktive Gruppe geht mit der Payload verloren");
+    assert.deepStrictEqual(byId(out, "AC2"), byId(fleet, "AC2"));
+  });
+
+  test("unbekannte id ändert nichts", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "saveAircraft", ac: aircraft("AC-X") });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+describe("createAircraft", () => {
+  test("hängt das neue Flugzeug hinten an", () => {
+    const fleet = makeFleet();
+    const neu = aircraft("AC3", { reg: "D-NEU" });
+    const out = applyPure(fleet, { type: "createAircraft", ac: neu });
+    assert.deepStrictEqual(out.map((ac) => ac.id), ["AC1", "AC2", "AC3"]);
+    assert.deepStrictEqual(out[2], neu);
+  });
+});
+
+describe("removeAircraft", () => {
+  test("entfernt das Flugzeug mit der passenden id", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeAircraft", acId: "AC1" });
+    assert.deepStrictEqual(out.map((ac) => ac.id), ["AC2"]);
+  });
+
+  test("unbekannte acId ändert nichts", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "removeAircraft", acId: "AC-X" });
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+describe("importFleet", () => {
+  test("übernimmt die übergebene Flotte", () => {
+    const fleet = makeFleet();
+    const neu = [aircraft("AC9", { reg: "D-IMP" })];
+    const out = applyPure(fleet, { type: "importFleet", fleet: neu });
+    assert.deepStrictEqual(out, neu);
+  });
+
+  test("ohne Array bleibt die bestehende Flotte stehen", () => {
+    const fleet = makeFleet();
+    assert.deepStrictEqual(applyPure(fleet, { type: "importFleet", fleet: null }), fleet);
+    assert.deepStrictEqual(applyPure(fleet, { type: "importFleet" }), fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  reset
+ * ------------------------------------------------------------------ */
+describe("reset", () => {
+  test("ersetzt die Flotte durch die frische Beispielflotte", () => {
+    const fleet = flyingFleet();
+    const out = applyPure(fleet, { type: "reset" });
+    assert.equal(DEFAULT_FLEET.length, 2, "die Beispielflotte hat zwei Flieger");
+    assert.equal(out.length, DEFAULT_FLEET.length);
+    assert.deepStrictEqual(out.map((ac) => ac.reg), ["D-KEWW", "D-EICC"]);
+    for (const ac of out) {
+      assert.equal(ac.example, true, `${ac.reg} ist als Beispiel markiert`);
+      assert.equal(ac.status, "frei");
+      assert.equal(ac.active, null);
+      assert.deepStrictEqual(ac.backlog, []);
+      assert.deepStrictEqual(ac.blocks, []);
+      assert.deepStrictEqual(ac.flightLog, []);
+      assert.equal(ac.cycleStartTs, null);
+      assert.equal(ac.flights, 0);
+      assert.equal(ac.guestsFlown, 0);
+      assert.equal(ac.childrenFlown, 0);
+      assert.ok(ac.wb, `${ac.reg} bringt W&B-Werte mit`);
+      assert.equal(typeof ac.id, "string");
+      assert.ok(ac.id.length > 0);
+    }
+  });
+
+  test("übernimmt Typ und W&B-Werte aus DEFAULT_FLEET", () => {
+    const out = applyPure(makeFleet(), { type: "reset" });
+    assert.equal(out.length, DEFAULT_FLEET.length);
+    out.forEach((ac, i) => {
+      assert.equal(ac.type, DEFAULT_FLEET[i].type);
+      assert.deepStrictEqual(ac.wb, DEFAULT_FLEET[i].wb);
+      assert.equal(ac.cycleMin, 40);
+    });
+  });
+
+  test("vergibt bei jedem Aufruf frische ids", () => {
+    const fleet = makeFleet();
+    const ersteFlotte = applyPure(fleet, { type: "reset" });
+    const zweiteFlotte = applyPure(fleet, { type: "reset" });
+    const ids = [...ersteFlotte, ...zweiteFlotte].map((ac) => ac.id);
+    assert.equal(ids.length, 2 * DEFAULT_FLEET.length);
+    assert.equal(new Set(ids).size, ids.length, "ids sind paarweise verschieden");
+    for (const ac of ersteFlotte) {
+      assert.ok(!fleet.some((alt) => alt.id === ac.id), "keine id aus der alten Flotte");
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  endOfDay
+ * ------------------------------------------------------------------ */
+describe("endOfDay", () => {
+  test("räumt Betrieb und Statistik ab, behält Flotte und W&B", () => {
+    const fleet = flyingFleet();
+    const out = applyPure(fleet, { type: "endOfDay" });
+    for (const ac of out) {
+      assert.equal(ac.status, "frei");
+      assert.equal(ac.active, null);
+      assert.deepStrictEqual(ac.backlog, []);
+      assert.deepStrictEqual(ac.blocks, []);
+      assert.equal(ac.cycleStartTs, null);
+      assert.equal(ac.flights, 0);
+      assert.equal(ac.guestsFlown, 0);
+      assert.equal(ac.childrenFlown, 0);
+      assert.deepStrictEqual(ac.flightLog, []);
+    }
+    assert.deepStrictEqual(out.map((ac) => ac.reg), ["D-KEWW", "D-EICC"]);
+    assert.deepStrictEqual(out[0].wb, fleet[0].wb);
+    assert.equal(out[0].cycleMin, fleet[0].cycleMin);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  addPassenger / removePassenger
+ * ------------------------------------------------------------------ */
+describe("addPassenger / removePassenger", () => {
+  for (const type of ["addPassenger", "removePassenger"]) {
+    test(type + " schreibt die geänderte Gruppe in active", () => {
+      const fleet = briefingFleet();
+      const dritter = { id: "P3", name: "Gast 3", weight: 60, child: false, ticket: "T-3" };
+      const patch = { guests: 3, weights: [80, 80, 60], passengers: [...group("G3").passengers, dritter] };
+      const out = applyPure(fleet, { type, acId: "AC1", where: "active", group: patch });
+      const ac = byId(out, "AC1");
+      assert.equal(ac.active.guests, 3);
+      assert.equal(ac.active.passengers.length, 3);
+      assert.equal(ac.active.id, "G3", "übrige Gruppenfelder bleiben erhalten");
+      assert.equal(ac.active.briefingTs, TS.briefing);
+    });
+
+    test(type + " schreibt die geänderte Gruppe in den Backlog-Eintrag", () => {
+      const fleet = makeFleet();
+      const patch = { guests: 1, weights: [80], passengers: [group("G2").passengers[0]] };
+      const out = applyPure(fleet, { type, acId: "AC1", where: "backlog", groupId: "G2", group: patch });
+      const ac = byId(out, "AC1");
+      assert.equal(ac.backlog[1].guests, 1);
+      assert.equal(ac.backlog[1].passengers.length, 1);
+      assert.deepStrictEqual(ac.backlog[0], fleet[0].backlog[0], "andere Gruppen bleiben unberührt");
+    });
+
+    test(type + " ohne aktive Gruppe ändert nichts", () => {
+      const fleet = makeFleet();
+      const out = applyPure(fleet, { type, acId: "AC1", where: "active", group: { guests: 3 } });
+      assert.deepStrictEqual(out, fleet);
+    });
+
+    test(type + " mit unbekannter groupId ändert nichts", () => {
+      const fleet = makeFleet();
+      const out = applyPure(fleet, { type, acId: "AC1", where: "backlog", groupId: "G-X", group: { guests: 3 } });
+      assert.deepStrictEqual(out, fleet);
+    });
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ *  moveGroup
+ * ------------------------------------------------------------------ */
+describe("moveGroup", () => {
+  test("active -> backlog: Quelle wird frei, Ziel bekommt die Gruppe", () => {
+    const fleet = briefingFleet();
+    const g = { ...group("G3"), briefingTs: TS.briefing };
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "active",
+      toAcId: "AC2", toWhere: "backlog", group: g, ts: TS.now,
+    });
+    const from = byId(out, "AC1"), to = byId(out, "AC2");
+    assert.equal(from.active, null);
+    assert.equal(from.status, "frei");
+    assert.equal(from.cycleStartTs, null);
+    assert.deepStrictEqual(from.backlog.map((x) => x.id), ["G1", "G2"]);
+    assert.deepStrictEqual(to.backlog, [g]);
+    assert.equal(to.status, "frei");
+  });
+
+  test("backlog -> active: Ziel geht ins Briefing", () => {
+    const fleet = makeFleet();
+    const g = group("G1");
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "G1",
+      toAcId: "AC2", toWhere: "active", group: g, ts: TS.now,
+    });
+    const from = byId(out, "AC1"), to = byId(out, "AC2");
+    assert.deepStrictEqual(from.backlog.map((x) => x.id), ["G2"]);
+    assert.equal(to.status, "briefing");
+    assert.equal(to.cycleStartTs, TS.now);
+    assert.deepStrictEqual(to.active, { ...g, briefingTs: TS.now });
+  });
+
+  test("backlog -> backlog: Gruppe wechselt den Flieger", () => {
+    const fleet = makeFleet();
+    const g = group("G2");
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "G2",
+      toAcId: "AC2", toWhere: "backlog", group: g, ts: TS.now,
+    });
+    assert.deepStrictEqual(byId(out, "AC1").backlog.map((x) => x.id), ["G1"]);
+    assert.deepStrictEqual(byId(out, "AC2").backlog, [g]);
+  });
+
+  test("backlog -> backlog am selben Flieger schiebt die Gruppe ans Ende", () => {
+    const fleet = makeFleet();
+    const g = group("G1");
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "G1",
+      toAcId: "AC1", toWhere: "backlog", group: g, ts: TS.now,
+    });
+    assert.deepStrictEqual(byId(out, "AC1").backlog.map((x) => x.id), ["G2", "G1"]);
+  });
+
+  // Aktuelles Verhalten – wird in AP1/AP2 geändert: eine Gruppe im Flug
+  // darf heute weggenommen werden; der Flug verschwindet dabei ohne
+  // Landung, ohne Protokolleintrag und ohne Zählerstand.
+  test("active -> backlog aus dem Flug heraus ist heute erlaubt", () => {
+    const fleet = flyingFleet();
+    const g = { ...group("G3"), briefingTs: TS.briefing, takeoffTs: TS.takeoff };
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "active",
+      toAcId: "AC2", toWhere: "backlog", group: g, ts: TS.now,
+    });
+    const from = byId(out, "AC1");
+    assert.equal(from.status, "frei");
+    assert.equal(from.active, null);
+    assert.equal(from.flights, 2, "kein Flug gezählt");
+    assert.equal(from.flightLog.length, 1, "kein Protokolleintrag");
+    assert.deepStrictEqual(byId(out, "AC2").backlog, [g]);
+  });
+
+  test("Gruppe aus dem Backlog eines fliegenden Fliegers bleibt verschiebbar", () => {
+    const fleet = flyingFleet();
+    const g = group("G1");
+    const out = applyPure(fleet, {
+      type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "G1",
+      toAcId: "AC2", toWhere: "backlog", group: g, ts: TS.now,
+    });
+    const from = byId(out, "AC1");
+    assert.equal(from.status, "luft", "der laufende Flug bleibt unangetastet");
+    assert.equal(from.active.takeoffTs, TS.takeoff);
+    assert.deepStrictEqual(from.backlog.map((x) => x.id), ["G2"]);
+    assert.deepStrictEqual(byId(out, "AC2").backlog, [g]);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Unbekannter Aktionstyp
+ * ------------------------------------------------------------------ */
+describe("unbekannter Aktionstyp", () => {
+  test("gibt die Flotte unverändert zurück", () => {
+    const fleet = makeFleet();
+    const out = applyPure(fleet, { type: "gibtEsNicht", acId: "AC1" });
+    assert.equal(out, fleet, "dieselbe Referenz");
+    assert.deepStrictEqual(out, fleet);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  applyConfig
+ * ------------------------------------------------------------------ */
+describe("applyConfig", () => {
+  test("setConfig mischt den Patch in die Konfiguration", () => {
+    const config = { ...DEFAULT_CONFIG };
+    const out = applyConfig(config, { type: "setConfig", patch: { title: "Flugtag", autoPrint: false } });
+    assert.deepStrictEqual(out, { ...DEFAULT_CONFIG, title: "Flugtag", autoPrint: false });
+    assert.deepStrictEqual(config, DEFAULT_CONFIG, "die Eingangskonfiguration bleibt unverändert");
+  });
+
+  test("setConfig ohne patch liefert eine unveränderte Kopie", () => {
+    const config = { ...DEFAULT_CONFIG };
+    const out = applyConfig(config, { type: "setConfig" });
+    assert.deepStrictEqual(out, DEFAULT_CONFIG);
+    assert.notEqual(out, config);
+  });
+
+  test("unbekannter Typ und fehlende Aktion lassen die Konfiguration stehen", () => {
+    const config = { ...DEFAULT_CONFIG };
+    assert.equal(applyConfig(config, { type: "gibtEsNicht" }), config);
+    assert.equal(applyConfig(config, null), config);
+  });
+});
