@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG } from "./boardLogic.js";
+import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, AIRCRAFT_EDITABLE_KEYS } from "./boardLogic.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -453,7 +453,8 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
 /* ================================================================== */
 /*  Change Password Modal                                             */
 /* ================================================================== */
-function ChangePasswordModal({ userId, username, onClose, forced, onDone }) {
+function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: selfChange }) {
+  const [cur, setCur] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [error, setError] = useState("");
@@ -463,7 +464,9 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone }) {
     if (pw !== pw2) { setError("Passwörter stimmen nicht überein"); return; }
     if (pw.length < 8) { setError("Mindestens 8 Zeichen"); return; }
     setError("");
-    const r = await apiFetch(`/api/users/${userId}/password`, { method: "PUT", body: { newPassword: pw } });
+    // Nur beim Selbstwechsel verlangt der Server das bisherige Passwort
+    const body = selfChange ? { currentPassword: cur, newPassword: pw } : { newPassword: pw };
+    const r = await apiFetch(`/api/users/${userId}/password`, { method: "PUT", body });
     const data = await r.json();
     if (!r.ok) { setError(data.error || "Fehler"); return; }
     setDone(true);
@@ -481,8 +484,13 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone }) {
       ) : (
         <>
           <div className="rb-form">
+            {selfChange && (
+              <div className="rb-field"><label>Aktuelles Passwort</label>
+                <input type="password" autoComplete="current-password" autoFocus value={cur} onChange={(e) => setCur(e.target.value)} placeholder="bisheriges Passwort" />
+              </div>
+            )}
             <div className="rb-field"><label>Neues Passwort</label>
-              <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="mind. 4 Zeichen" />
+              <input type="password" autoComplete="new-password" autoFocus={!selfChange} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="mind. 8 Zeichen" />
             </div>
             <div className="rb-field"><label>Wiederholen</label>
               <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Passwort wiederholen" />
@@ -650,7 +658,7 @@ export default function RundflugBoard() {
   if (mustChange) {
     return (
       <div className="rb-root rb-login-bg"><style>{CSS}</style>
-        <ChangePasswordModal userId={userId} username={username} forced onClose={() => {}} onDone={() => setMustChange(false)} />
+        <ChangePasswordModal userId={userId} username={username} self forced onClose={() => {}} onDone={() => setMustChange(false)} />
       </div>
     );
   }
@@ -774,7 +782,7 @@ export default function RundflugBoard() {
           onChangePassword={(uid, un) => { setShowUsers(false); setChangePwFor({ userId: uid, username: un }); }} />
       )}
       {changePwFor && (
-        <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} onClose={() => setChangePwFor(null)} />
+        <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} self={changePwFor.userId === userId} onClose={() => setChangePwFor(null)} />
       )}
     </div>
   );
@@ -1688,6 +1696,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
   const create = () => {
     const ac = { id: uid(), reg: "D-", type: "Neuer Typ", status: "frei", active: null, backlog: [], example: false, cycleMin: 40, cycleStartTs: null, blocks: [],
+      flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [],
       wb: { mtow: 1000, emptyW: 700, emptyArm: 1.0, pilotW: 85, pilotArm: 0.95, fuelW: 45, fuelArm: 1.15, seats: [seat("Vorne re", 0.95)], cgFwd: 0.85, cgAft: 1.20, unit: "m" } };
     onCreateAircraft(ac); setEditId(ac.id);
   };
@@ -1815,11 +1824,20 @@ function WBEditor({ ac, onCancel, onSave }) {
   const addSeat = () => setD({ ...d, wb: { ...d.wb, seats: [...d.wb.seats, seat("Sitz", 1.0)] } });
   const delSeat = (i) => setD({ ...d, wb: { ...d.wb, seats: d.wb.seats.filter((_, j) => j !== i) } });
 
-  const norm = () => ({ ...d, example: false, cycleMin: num(d.cycleMin) || 40, pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
-    mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
-    pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
-    cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
-    seats: d.wb.seats.map((s) => ({ ...s, arm: num(s.arm) })) } });
+  // Payload nur aus id + den editierbaren Feldern (AIRCRAFT_EDITABLE_KEYS).
+  // Betriebszustand (status, active, backlog, ... ) bleibt bewusst draußen –
+  // der Editor arbeitet auf einem eingefrorenen Stand und würde ihn sonst
+  // zurückschreiben. Der Reducer merged zusätzlich über dieselbe Liste.
+  const norm = () => {
+    const editierbar = { ...d, example: false, cycleMin: num(d.cycleMin) || 40, pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
+      mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
+      pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
+      cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),
+      seats: d.wb.seats.map((s) => ({ ...s, arm: num(s.arm) })) } };
+    const out = { id: d.id };
+    for (const k of AIRCRAFT_EDITABLE_KEYS) out[k] = editierbar[k];
+    return out;
+  };
 
   const useful = Math.round(usefulForGuests(d.wb));
   const ok = wbComplete(norm().wb);

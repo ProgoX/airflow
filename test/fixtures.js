@@ -11,6 +11,7 @@ import { applyAction } from "../src/boardLogic.js";
 /* ---- Feste Zeitstempel (Millisekunden, frei gewählt) ---- */
 export const TS = {
   created: 1757000000000,
+  cycleStart: 1757000300000,
   briefing: 1757000600000,
   takeoff: 1757001200000,
   land: 1757002400000,
@@ -38,6 +39,16 @@ export function group(id, over = {}) {
     durationMin: 20,
     ...over,
   };
+}
+
+/* ---- Gruppe, bei der guests bewusst von passengers.length abweicht ---- *
+ *  Im Buchungsdialog kann die Gästezahl höher sein als die Zahl der
+ *  namentlich erfassten Passagiere. Nur damit lässt sich prüfen, ob der
+ *  Reducer guestsFlown wirklich aus guests und nicht aus passengers.length
+ *  zieht (und children umgekehrt aus passengers).
+ */
+export function mismatchGroup(id, over = {}) {
+  return group(id, { guests: 3, ...over });
 }
 
 /* ---- Ein bereits protokollierter Flug (Altbestand im flightLog) ---- */
@@ -121,6 +132,22 @@ export function flyingFleet(over1 = {}) {
     active: { ...group("G3"), briefingTs: TS.briefing, takeoffTs: TS.takeoff },
     ...over1,
   });
+}
+
+/* ---- AC1 in der Luft, guests (3) weicht von passengers.length (2) ab ---- */
+export function flyingMismatchFleet(over1 = {}) {
+  return flyingFleet({
+    active: { ...mismatchGroup("G3"), briefingTs: TS.briefing, takeoffTs: TS.takeoff },
+    ...over1,
+  });
+}
+
+/* ---- AC1 in der Luft, briefingTs der Gruppe ≠ cycleStartTs des Fliegers ---- *
+ *  Kommt real vor, sobald der Zyklus vor dem Briefing gestartet wurde.
+ *  Trennt in Tests den Vorzugswert vom Ersatzwert.
+ */
+export function flyingSplitTsFleet(over1 = {}) {
+  return flyingFleet({ cycleStartTs: TS.cycleStart, ...over1 });
 }
 
 export const byId = (fleet, id) => fleet.find((ac) => ac.id === id);

@@ -38,6 +38,17 @@ export function applyConfig(config, a) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Im W&B-Editor tatsächlich editierbare Felder eines Fliegers.
+ *  saveAircraft übernimmt ausschließlich diese Schlüssel und merged sie
+ *  in den Bestand – der Betriebszustand (status, active, backlog,
+ *  blocks, cycleStartTs, flights, guestsFlown, childrenFlown,
+ *  flightLog) bleibt unangetastet. Dieselbe Liste baut clientseitig die
+ *  Payload in WBEditor.norm(), damit beide Seiten nicht auseinander-
+ *  laufen; ein alter Tab mit Vollobjekt ist damit unschädlich.
+ * ------------------------------------------------------------------ */
+export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb"];
+
+/* ------------------------------------------------------------------ *
  *  applyAction(fleet, action) -> neue Flotte (pure)
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
  *  ausgeführt. Aktionen enthalten ts/ids, damit beide gleich rechnen.
@@ -45,16 +56,17 @@ export function applyConfig(config, a) {
 export function applyAction(fleet, a) {
   if (!Array.isArray(fleet)) return fleet;
   const map = (id, fn) => fleet.map((ac) => (ac.id === id ? fn({ ...ac }) : ac));
-  switch (a.type) {
+  switch (a && a.type) {
     case "startNow":
       return map(a.acId, (ac) => ({ ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts }));
     case "addBacklog":
-      return map(a.acId, (ac) => ({ ...ac, backlog: [...ac.backlog, a.group] }));
+      return map(a.acId, (ac) => ({ ...ac, backlog: [...(ac.backlog || []), a.group] }));
     case "pullToBriefing":
       return map(a.acId, (ac) => {
-        const g = a.groupId ? ac.backlog.find((x) => x.id === a.groupId) : ac.backlog[0];
+        const bl = ac.backlog || [];
+        const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
         if (!g) return ac;
-        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, backlog: ac.backlog.filter((x) => x.id !== g.id) };
+        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, backlog: bl.filter((x) => x.id !== g.id) };
       });
     case "takeoff":
       return map(a.acId, (ac) => (ac.active ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
@@ -82,7 +94,7 @@ export function applyAction(fleet, a) {
     case "cancelActive":
       return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...ac.backlog] : ac.backlog }));
     case "removeBacklog":
-      return map(a.acId, (ac) => ({ ...ac, backlog: ac.backlog.filter((x) => x.id !== a.groupId) }));
+      return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
     case "toggleAus":
       return map(a.acId, (ac) => (ac.status === "aus" ? { ...ac, status: "frei" } : ac.active ? ac : { ...ac, status: "aus" }));
     case "addBlock":
@@ -90,7 +102,14 @@ export function applyAction(fleet, a) {
     case "removeBlock":
       return map(a.acId, (ac) => ({ ...ac, blocks: (ac.blocks || []).filter((x) => x.id !== a.blockId) }));
     case "saveAircraft":
-      return fleet.map((ac) => (ac.id === a.ac.id ? a.ac : ac));
+      // Whitelist statt Ersetzen: nur die editierbaren Felder werden
+      // übernommen, fehlende Schlüssel lassen den Bestandswert stehen.
+      return fleet.map((ac) => {
+        if (!a.ac || ac.id !== a.ac.id) return ac;
+        const patch = {};
+        for (const k of AIRCRAFT_EDITABLE_KEYS) if (k in a.ac) patch[k] = a.ac[k];
+        return { ...ac, ...patch };
+      });
     case "createAircraft":
       return [...fleet, a.ac];
     case "removeAircraft":
