@@ -304,20 +304,37 @@ app.put("/api/users/:id/role", auth, requireAdmin, (req, res) => {
 });
 
 app.put("/api/users/:id/password", auth, (req, res) => {
-  const { newPassword } = req.body || {};
+  const { currentPassword, newPassword } = req.body || {};
   const selfChange = req.user.id === req.params.id;
   if (req.user.role !== "admin" && !selfChange) {
     return res.status(403).json({ error: "Nicht erlaubt" });
   }
-  if (!newPassword || String(newPassword).length < 8) {
-    return res.status(400).json({ error: "Mindestens 8 Zeichen" });
-  }
   const u = findUser(req.params.id);
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
+  // Jeder Selbstwechsel verlangt das bisherige Passwort - auch der erzwungene Erstwechsel,
+  // denn dort ist es systembedingt bekannt (admin/admin bzw. das vom Admin vergebene).
+  // Nur der Admin-Reset für ein fremdes Konto kommt ohne aus.
+  if (selfChange) {
+    if (typeof currentPassword !== "string" || !currentPassword) {
+      return res.status(400).json({ error: "Aktuelles Passwort erforderlich" });
+    }
+    if (!verifyPwd(currentPassword, u.passwordHash)) {
+      audit("user_password_fail", { by: req.user.username, target: u.username, ip: req.ip });
+      return res.status(403).json({ error: "Aktuelles Passwort falsch" });
+    }
+  }
+  // Typ explizit prüfen statt casten: String(12345678) ergäbe ein Passwort, das so niemand gemeint hat.
+  if (typeof newPassword !== "string" || newPassword.length < 8) {
+    return res.status(400).json({ error: "Mindestens 8 Zeichen" });
+  }
   u.passwordHash = hashPwd(newPassword);
   // selbst gewählt -> erledigt; Admin setzt für anderen -> der/die muss beim nächsten Login ändern
   u.mustChangePassword = selfChange ? false : true;
   saveUsers(users);
+  // Admin-Reset für ein fremdes Konto sperrt das Zielkonto überall aus - genau dafür ist er da.
+  // Beim Selbstwechsel bleiben andere Sessions bewusst bestehen: bei einer Veranstaltung sitzt
+  // dieselbe Rolle auf mehreren Tablets, ein globaler Logout mitten im Betrieb wäre schlimmer.
+  if (!selfChange) for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t);
   audit("user_password", { by: req.user.username, target: u.username, self: selfChange });
   res.json({ ok: true });
 });
