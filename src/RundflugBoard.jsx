@@ -1712,7 +1712,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   const runEodExports = () => { exportFleet(); setTimeout(exportStats, 250); setTimeout(exportDetailStats, 500); setEodExported(true); };
   const doEndOfDay = () => { onEndOfDay(); setEditId(null); setConfirmEod(false); setEodExported(false); };
 
-  if (editing) return <WBEditor ac={editing} onCancel={() => setEditId(null)} onSave={save} />;
+  if (editing) return <WBEditor ac={editing} readOnly={!isAdmin} onCancel={() => setEditId(null)} onSave={save} />;
 
   const totalBookings = fleet.reduce((n, a) => n + (a.active ? 1 : 0) + (a.backlog ? a.backlog.length : 0), 0);
   const totalFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
@@ -1745,10 +1745,10 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
         <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
         <div className="rb-io-row">
           <button className="rb-secondary" onClick={exportFleet}><Download size={15} /> Flotte exportieren</button>
-          <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>
+          {isAdmin && <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>}
           <button className="rb-secondary" onClick={exportStats}><FileText size={15} /> Statistik (CSV)</button>
           <button className="rb-secondary" onClick={exportDetailStats}><FileText size={15} /> Detailstatistik (CSV)</button>
-          <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />
+          {isAdmin && <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />}
         </div>
         <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
       </div>
@@ -1766,7 +1766,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
                   {a.example && <em className="rb-ex"> · Beispiel</em>}
                 </span>
               </button>
-              <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>
+              {isAdmin && <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>}
             </div>
           );
         })}
@@ -1774,7 +1774,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
       <div className="rb-modal-foot">
         {isAdmin && <button className="rb-secondary" onClick={() => { setEodExported(false); setConfirmEod(true); }}><FileText size={15} /> Tagesabschluss</button>}
         {isAdmin && <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>}
-        <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>
+        {isAdmin && <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>}
         <button className="rb-go" onClick={onClose}>Fertig</button>
       </div>
     </Modal>
@@ -1822,7 +1822,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   );
 }
 
-function WBEditor({ ac, onCancel, onSave }) {
+function WBEditor({ ac, readOnly, onCancel, onSave }) {
   const [d, setD] = useState(JSON.parse(JSON.stringify(ac)));
   const set = (k, v) => setD({ ...d, [k]: v });
   const setW = (k, v) => setD({ ...d, wb: { ...d.wb, [k]: v } });
@@ -1845,30 +1845,30 @@ function WBEditor({ ac, onCancel, onSave }) {
     <Modal onClose={onCancel} title={`W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
       <div className="rb-form">
         <div className="rb-split">
-          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} onChange={(e) => set("reg", e.target.value)} /></div>
-          <div className="rb-field"><label>Typ</label><input value={d.type} onChange={(e) => set("type", e.target.value)} /></div>
+          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></div>
+          <div className="rb-field"><label>Typ</label><input value={d.type} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></div>
         </div>
         <div className="rb-split">
-          <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
-          <div className="rb-field"><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></div>
+          <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} disabled={readOnly} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
+          <div className="rb-field"><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} disabled={readOnly} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></div>
         </div>
         <div className="rb-field" style={{ maxWidth: 220 }}>
           <label>Umlaufzeit / Slot (min)</label>
-          <input type="number" min="5" value={d.cycleMin ?? 40} onChange={(e) => set("cycleMin", e.target.value)} />
+          <input type="number" min="5" value={d.cycleMin ?? 40} disabled={readOnly} onChange={(e) => set("cycleMin", e.target.value)} />
         </div>
         <div className="rb-section-h"><Scale size={14} /> Massen & Hebelarme <em>(Arm in {unit})</em></div>
         <div className="rb-grid3">
-          <Num label="MTOW (kg)" v={d.wb.mtow} set={(v) => setW("mtow", v)} />
+          <Num label="MTOW (kg)" v={d.wb.mtow} set={(v) => setW("mtow", v)} disabled={readOnly} />
           <div />
-          <Unit v={unit} set={(v) => setW("unit", v)} />
-          <Num label="Leermasse (kg)" v={d.wb.emptyW} set={(v) => setW("emptyW", v)} />
-          <Num label="Leer-Arm" v={d.wb.emptyArm} set={(v) => setW("emptyArm", v)} step="0.01" />
+          <Unit v={unit} set={(v) => setW("unit", v)} disabled={readOnly} />
+          <Num label="Leermasse (kg)" v={d.wb.emptyW} set={(v) => setW("emptyW", v)} disabled={readOnly} />
+          <Num label="Leer-Arm" v={d.wb.emptyArm} set={(v) => setW("emptyArm", v)} step="0.01" disabled={readOnly} />
           <div />
-          <Num label="Pilot (kg)" v={d.wb.pilotW} set={(v) => setW("pilotW", v)} />
-          <Num label="Pilot-Arm" v={d.wb.pilotArm} set={(v) => setW("pilotArm", v)} step="0.01" />
+          <Num label="Pilot (kg)" v={d.wb.pilotW} set={(v) => setW("pilotW", v)} disabled={readOnly} />
+          <Num label="Pilot-Arm" v={d.wb.pilotArm} set={(v) => setW("pilotArm", v)} step="0.01" disabled={readOnly} />
           <div />
-          <Num label="Sprit (kg)" v={d.wb.fuelW} set={(v) => setW("fuelW", v)} />
-          <Num label="Sprit-Arm" v={d.wb.fuelArm} set={(v) => setW("fuelArm", v)} step="0.01" />
+          <Num label="Sprit (kg)" v={d.wb.fuelW} set={(v) => setW("fuelW", v)} disabled={readOnly} />
+          <Num label="Sprit-Arm" v={d.wb.fuelArm} set={(v) => setW("fuelArm", v)} step="0.01" disabled={readOnly} />
           <div />
         </div>
         <p className="rb-hint" style={{ margin: "2px 0 0" }}>Freie Zuladung für Gäste: <b style={{ color: useful > 0 ? STATUS.frei.color : RED }}>~{useful} kg</b></p>
@@ -1876,34 +1876,35 @@ function WBEditor({ ac, onCancel, onSave }) {
         <div className="rb-seats-edit">
           {d.wb.seats.map((s, i) => (
             <div key={s.id} className="rb-seat-edit">
-              <input className="rb-seat-name" value={s.name} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
-              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
-              <button className="rb-mini danger" disabled={d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
+              <input className="rb-seat-name" value={s.name} disabled={readOnly} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
+              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm} disabled={readOnly} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
+              <button className="rb-mini danger" disabled={readOnly || d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
             </div>
           ))}
-          <button className="rb-mini" onClick={addSeat}><Plus size={14} /> Sitz</button>
+          <button className="rb-mini" disabled={readOnly} onClick={addSeat}><Plus size={14} /> Sitz</button>
         </div>
         <div className="rb-section-h"><Gauge size={14} /> Schwerpunkt-Grenzen</div>
         <div className="rb-split">
-          <Num label={`CG vorne (${unit})`} v={d.wb.cgFwd} set={(v) => setW("cgFwd", v)} step="0.01" />
-          <Num label={`CG hinten (${unit})`} v={d.wb.cgAft} set={(v) => setW("cgAft", v)} step="0.01" />
+          <Num label={`CG vorne (${unit})`} v={d.wb.cgFwd} set={(v) => setW("cgFwd", v)} step="0.01" disabled={readOnly} />
+          <Num label={`CG hinten (${unit})`} v={d.wb.cgAft} set={(v) => setW("cgAft", v)} step="0.01" disabled={readOnly} />
         </div>
         {!ok && <p className="rb-hint" style={{ color: AMBER }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig.</p>}
       </div>
       <div className="rb-modal-foot">
+        {readOnly && <span className="rb-hint" style={{ marginRight: "auto", alignSelf: "center" }}>Nur Admins können W&B-Werte ändern.</span>}
         <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
-        <button className="rb-go" onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>
+        {!readOnly && <button className="rb-go" onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>}
       </div>
     </Modal>
   );
 }
 
-function Num({ label, v, set, step }) {
-  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v} onChange={(e) => set(e.target.value)} /></div>);
+function Num({ label, v, set, step, disabled }) {
+  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v} disabled={disabled} onChange={(e) => set(e.target.value)} /></div>);
 }
-function Unit({ v, set }) {
+function Unit({ v, set, disabled }) {
   return (<div className="rb-field"><label>Einheit Arm</label>
-    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} onClick={() => set(u)}>{u}</button>)}</div></div>);
+    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} disabled={disabled} onClick={() => set(u)}>{u}</button>)}</div></div>);
 }
 
 /* ================================================================== */
