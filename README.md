@@ -80,6 +80,53 @@ Dasselbe gilt für jeden neu angelegten Benutzer.
 Die Rechte stehen als explizite Tabelle in `server/server.js` (`ACTION_RIGHTS`)
 und werden **serverseitig** durchgesetzt – die UI blendet nur zusätzlich aus.
 
+Benutzernamen werden beim Anlegen getrimmt, müssen 3–32 Zeichen haben und dürfen
+– unabhängig von Groß-/Kleinschreibung – nicht doppelt vorkommen.
+
+> **Betriebsnotiz zur Benutzer-Migration:** Beim Serverstart räumt der Server
+> `data/users.json` einmalig auf: Namen werden getrimmt, leere oder unbrauchbare
+> Namen werden zu `_ungueltig_<id>` bzw. `_ungueltig_p<zeile>`, case-insensitiv
+> doppelte Namen zu `<name>~2`, `<name>~3`, `<name>~4` usw. Einträge, die gar kein
+> brauchbares Objekt sind (`null`, Text, Zahl, Liste), werden durch einen Platzhalter
+> ersetzt, der den Originalwert unter `brokenEntry` behält – sonst scheitert jeder Login
+> mit einem Serverfehler. Der Platzhalter hat **kein Passwort**, kann sich also nie
+> anmelden, zählt nicht als Admin und ist in der Benutzerverwaltung löschbar.
+> Auch die Ersatznamen halten die 32-Zeichen-Grenze ein; sehr lange Namen werden dafür
+> vor dem `~2` gekürzt.
+> **Gelöscht wird nichts**, vor der ersten Änderung entsteht `data/users.json.bak`.
+> Jede Änderung steht als Warnung im Serverlog und als `user_migrate` im Audit-Log.
+>
+> Bei doppelten Namen behält das Konto den Namen, das sich **vorher unter diesem
+> Namen anmelden konnte**; alle weiteren bekommen in Dateireihenfolge `~2`, `~3`, `~4`, …
+> **Umbenannte Konten (`~2`, `_ungueltig_*`) sind nachzuarbeiten.** Ein Umbenennen kennt
+> die Benutzerverwaltung nicht – möglich sind Rolle ändern, Passwort setzen, löschen und
+> neu anlegen. Soll ein Konto wieder den gewohnten Namen tragen, wird es unter diesem
+> Namen **neu angelegt** (neue Kennung, neues Passwort, Pflichtwechsel beim ersten Login)
+> und die Altlast danach gelöscht. Vor dem Löschen prüfen, ob es sich wirklich um eine
+> Altlast handelt: bei ungünstiger Reihenfolge in der Datei kann auch ein benutztes Konto
+> ein `~2` bekommen haben.
+>
+> **Wenn nach dem Start niemand mehr mit dem gewohnten Namen hereinkommt:** Serverlog und
+> `data/audit.log` (`user_migrate`) nennen zu jeder Änderung den alten und den neuen Namen
+> – dort steht, unter welchem Namen (`<name>~2`, `~3`, …) das gesuchte Konto jetzt zu
+> erreichen ist. Das Passwort bleibt dasselbe, Groß-/Kleinschreibung ist egal. Wer den
+> alten Zustand komplett zurück will, spielt `data/users.json.bak` zurück (Server stoppen,
+> Datei über `data/users.json` kopieren, `.bak` beiseitelegen) – dann ist allerdings auch
+> die Ursache wieder da und die Migration läuft beim nächsten Start erneut.
+>
+> Die Sicherung wird nur **einmal** angelegt: existiert `data/users.json.bak`
+> bereits, bleibt sie unverändert und die zweite Migration überschreibt sie nicht –
+> die alte `.bak` bildet also weiterhin den Stand vor der *ersten* Migration ab.
+> Sie enthält alle Konten inklusive Passwort-Hashes und ist deshalb (wie
+> `data/users.json`) von der Versionsverwaltung ausgenommen.
+>
+> Ist `data/users.json` beschädigt oder enthält kein Array, startet der Server
+> **nicht** – die Datei wird bewusst nicht überschrieben; die Fehlermeldung nennt
+> Dateigröße und die ersten 80 Zeichen. Eine leere Datei (0 Byte oder nur Leerraum,
+> typisch für einen abgebrochenen Upload) gilt dagegen als „nicht vorhanden": der
+> Server startet normal und legt `admin / admin` an. Eine UTF-8-Byte-Order-Mark am
+> Dateianfang (schreiben manche Windows-Editoren) wird übersprungen.
+
 ## Sicherheit
 
 Umgesetzt:
@@ -180,6 +227,9 @@ keine der oben genannten Sicherheits-Härtungen.
 * **Flotte/W&B** werden ebenfalls in `board.json` gespeichert – einmal die
   echten Werte eurer Flieger eintragen, dann bleiben sie erhalten.
 * Eine Datenbank gibt es nicht; alles sind JSON-Dateien.
+* `data/users.json.bak` entsteht einmalig vor der Benutzer-Migration (siehe
+  *Zugang & Rollen*) und wird nie überschrieben – erst löschen, wenn die
+  umbenannten Konten nachbereitet sind.
 
 ## Gut zu wissen
 

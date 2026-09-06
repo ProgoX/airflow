@@ -9,3 +9,4 @@ data/board.json
 data/audit.log
 data/sessions.json
 data/*.tmp
+data/*.bak

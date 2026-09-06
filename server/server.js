@@ -47,16 +47,185 @@ const verifyPwd = (pwd, stored) => {
 /*  Benutzer-Persistenz                                               */
 /* ================================================================== */
 const VALID_ROLES = ["admin", "dispatch", "groundcrew", "kasse", "viewer"];
+const USERNAME_MIN = 3, USERNAME_MAX = 32;
+const USERS_BAK = USERS_FILE + ".bak";
+// Prozesseindeutig: laufen zwei Server gleichzeitig an, schreiben sie nicht in dieselbe
+// Zwischendatei. Das abschließende rename bleibt atomar.
+const USERS_TMP = `${USERS_FILE}.${process.pid}.tmp`;
+
+// Editoren unter Windows (Notepad) schreiben eine UTF-8-BOM; JSON.parse verträgt sie nicht.
+// Sie wird überall vor dem Parsen entfernt - auch in loadUsers, sonst hielte der Startblock
+// eine intakte Datei für unlesbar und legte admin/admin darüber.
+const ohneBOM = (s) => s.replace(/^\uFEFF/, "");
 
 function loadUsers() {
-  try { return JSON.parse(fs.readFileSync(USERS_FILE, "utf8")); } catch { return null; }
+  try { return JSON.parse(ohneBOM(fs.readFileSync(USERS_FILE, "utf8"))); } catch { return null; }
 }
 function saveUsers(list) {
   fs.mkdirSync(path.dirname(USERS_FILE), { recursive: true });
-  const tmp = USERS_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
-  fs.renameSync(tmp, USERS_FILE);
+  fs.writeFileSync(USERS_TMP, JSON.stringify(list, null, 2));
+  fs.renameSync(USERS_TMP, USERS_FILE);
 }
+
+/* Altbestand aufräumen: früher wurde der Rohwert geprüft, aber getrimmt gespeichert.
+   Dadurch konnten leere und mehrfach vergebene Namen entstehen. Hier wird nur
+   umbenannt bzw. repariert, nie gelöscht.
+   Wer behält bei mehreren Einträgen mit gleichem getrimmten Namen den Namen?
+   Der Eintrag, der sich vorher unter diesem Namen anmelden konnte - also der erste,
+   dessen *ursprünglicher* username case-insensitiv schon dem Zielnamen entsprach
+   (exakt die Semantik von findByName). Nur wenn keiner der Gruppe vorher erreichbar
+   war, entscheidet die Array-Reihenfolge.
+   Einträge, die kein brauchbares Objekt sind oder keinen String als username haben,
+   lassen findByName/publicUser mit einem TypeError scheitern (aus 401 würde 500). Sie
+   werden deshalb in einen Platzhalter überführt, der den Originalwert unter brokenEntry
+   behält. "Brauchbar" schließt Arrays aus: sie bestehen zwar typeof === "object", aber
+   JSON.stringify verwirft ihre benannten Eigenschaften wieder - ein gesetzter username
+   wäre nach dem Speichern spurlos verschwunden und die Migration liefe bei jedem Start
+   erneut. Aus JSON.parse kommen sonst nur null (fällt schon über die Wahrheitsprüfung)
+   und Objekte, an denen nichts weiter zu prüfen ist.
+   Idempotent: sind alle Einträge Objekte mit getrimmtem, nicht leerem, eindeutigem
+   Namen, passiert nichts. */
+function migrateUsernames() {
+  let raw;
+  try { raw = fs.readFileSync(USERS_FILE, "utf8"); } catch { return; } // keine Datei -> nichts zu tun
+  const inhalt = ohneBOM(raw);
+  // Leere Datei / nur Leerraum (z. B. abgebrochener Upload): wie "nicht vorhanden" behandeln,
+  // es ist nichts zu schützen. Der Erststart legt dann regulär admin/admin an.
+  if (!inhalt.trim()) return;
+  let list = null;
+  try { list = JSON.parse(inhalt); } catch (_) {}
+  if (!Array.isArray(list)) {
+    // Nicht verstandene Datei nicht überschreiben - sonst ersetzt der Default-Admin-Zweig
+    // unten den gesamten Benutzerbestand durch admin/admin.
+    // Bytezahl aus dem Rohinhalt (inkl. BOM), Anfang aus dem bereinigten - sonst würde ein
+    // BOM in der Meldung als harmloses Leerzeichen erscheinen.
+    const bytes = Buffer.byteLength(raw, "utf8");
+    const anfang = inhalt.slice(0, 80).replace(/\s+/g, " ");
+    console.error("\n  ⛔  data/users.json ist beschädigt oder enthält kein Array.");
+    console.error(`      Datei: ${bytes} Byte, beginnt mit: ${JSON.stringify(anfang)}`);
+    console.error("      Start abgebrochen, damit die Datei nicht überschrieben wird.");
+    console.error("      Datei prüfen bzw. aus der Sicherung zurückspielen, dann neu starten.\n");
+    audit("user_migrate_abort", { reason: "users.json enthält kein Array", bytes, head: anfang });
+    process.exit(1);
+  }
+
+  // Ein brauchbares Konto ist ein echtes Objekt: null ist typeof "object", und ein Array
+  // nimmt zwar u.username an, verliert die Eigenschaft aber beim Speichern wieder.
+  const istKonto = (u) => u !== null && typeof u === "object" && !Array.isArray(u);
+  // Nur ein String ist ein brauchbarer Name - findByName ruft username.toLowerCase() auf.
+  const rohName = (u) => (istKonto(u) && typeof u.username === "string" ? u.username : null);
+  const ziele = list.map((u) => { const r = rohName(u); return r ? r.trim() : ""; });
+  // Alle vorhandenen Namen sind gesperrt, damit ein echtes Konto "admin~2" seinen Namen behält.
+  const reserved = new Set(ziele.filter(Boolean).map((n) => n.toLowerCase()));
+  const used = new Set();            // schon vergebene Namen, case-insensitiv wie findByName
+  const frei = (n) => !reserved.has(n.toLowerCase()) && !used.has(n.toLowerCase());
+  // Der Ersatzname muss dieselbe Längenregel einhalten wie POST /api/users - sonst entsteht
+  // ein Name, den die Benutzerverwaltung selbst nicht mehr anlegen könnte. Die Basis wird
+  // dafür so weit gekürzt, dass Basis + Suffix in USERNAME_MAX passen.
+  const mitSuffix = (basis) => {
+    for (let n = 2; ; n++) {
+      const suffix = `~${n}`;
+      const kandidat = basis.slice(0, Math.max(0, USERNAME_MAX - suffix.length)) + suffix;
+      if (frei(kandidat)) return kandidat;
+    }
+  };
+
+  // Schritt 1: pro Gruppe gleicher Zielnamen den Eintrag bestimmen, der den Namen behält.
+  const gruppen = new Map();         // kleingeschriebener Zielname -> Indizes in Array-Reihenfolge
+  ziele.forEach((z, i) => {
+    if (!z) return;
+    const key = z.toLowerCase();
+    if (!gruppen.has(key)) gruppen.set(key, []);
+    gruppen.get(key).push(i);
+  });
+  const plan = new Map();            // Index -> endgültiger Name
+  for (const [key, idx] of gruppen) {
+    // Genau dieser Eintrag wäre vor der Migration von findByName(<name>) geliefert worden.
+    const anmeldbar = idx.find((i) => rohName(list[i]).toLowerCase() === key);
+    const behaelt = anmeldbar === undefined ? idx[0] : anmeldbar;
+    plan.set(behaelt, ziele[behaelt]);
+    used.add(key);
+  }
+
+  // Schritt 2: alle übrigen Einträge bekommen einen freien Ersatznamen.
+  list.forEach((u, i) => {
+    if (plan.has(i)) return;
+    let name;
+    if (ziele[i]) {
+      name = mitSuffix(ziele[i]);    // Dublette hinter dem anmeldbaren Eintrag
+    } else {
+      // Ersatzname deterministisch: id, sonst die Position in der Datei (nie Zufall,
+      // damit dieselbe Ausgangsdatei überall dasselbe Ergebnis liefert).
+      const kern = (istKonto(u) && u.id) ? String(u.id).slice(0, 8) : `p${i + 1}`;
+      const ersatz = `_ungueltig_${kern}`;
+      name = frei(ersatz) ? ersatz : mitSuffix(ersatz);
+    }
+    plan.set(i, name);
+    used.add(name.toLowerCase());
+  });
+
+  // Schritt 3: anwenden. Objekte werden nur umbenannt, alles andere in einen
+  // Platzhalter überführt - der Originalwert bleibt unter brokenEntry erhalten.
+  const changes = [];
+  const zeige = (v) => (v === undefined ? "(ohne username)" : JSON.stringify(v));
+  for (let i = 0; i < list.length; i++) {
+    const u = list[i], name = plan.get(i);
+    if (istKonto(u)) {
+      if (u.username === name) continue;
+      changes.push({ art: typeof u.username === "string" ? "rename" : "repair", from: u.username, to: name });
+      u.username = name;
+    } else {
+      changes.push({ art: "replace", from: u, to: name });
+      // Kein passwordHash -> der Platzhalter kann sich nicht anmelden; Rolle viewer als
+      // geringstes Recht, eigene id, damit er in der Benutzerverwaltung löschbar ist.
+      // createdAt, damit die Benutzerverwaltung kein "Invalid Date" anzeigt.
+      list[i] = {
+        id: randomBytes(8).toString("hex"),
+        username: name,
+        role: "viewer",
+        createdAt: new Date().toISOString(),
+        brokenEntry: u,
+      };
+    }
+  }
+  if (!changes.length) return;
+  const kaputt = changes.some((c) => c.art !== "rename");   // Einträge, an denen findByName scheitert
+
+  try {
+    fs.copyFileSync(USERS_FILE, USERS_BAK, fs.constants.COPYFILE_EXCL);
+    console.warn(`\n  ⚠️  Benutzer-Migration: Sicherung angelegt unter data/${path.basename(USERS_BAK)}`);
+  } catch (e) {
+    if (e.code !== "EEXIST") {   // ohne Sicherung wird nichts umgeschrieben
+      console.error(`\n  ⛔  Sicherung data/${path.basename(USERS_BAK)} fehlgeschlagen (${e.message}) - Migration abgebrochen.`);
+      audit("user_migrate_abort", { reason: e.message });
+      if (!kaputt) { console.error(""); return; }
+      // Mit unlesbaren Einträgen darf der Server nicht weiterlaufen: jeder Login
+      // und jede Benutzerliste würde an ihnen mit 500 scheitern.
+      console.error("      data/users.json enthält Einträge, die der Server nicht verarbeiten kann.");
+      console.error("      Start abgebrochen; die Datei bleibt unverändert.\n");
+      process.exit(1);
+    }
+    console.warn(`\n  ⚠️  Benutzer-Migration: data/${path.basename(USERS_BAK)} existiert bereits und bleibt unverändert.`);
+  }
+  try {
+    saveUsers(list);
+  } catch (e) {
+    try { fs.unlinkSync(USERS_TMP); } catch (_) {}             // keine verwaiste .tmp zurücklassen
+    console.error(`\n  ⛔  data/users.json konnte nicht geschrieben werden (${e.message}) - Migration abgebrochen.`);
+    console.error(`      Die Datei ist unverändert, die Sicherung data/${path.basename(USERS_BAK)} bleibt liegen.`);
+    console.error("      Schreibrechte prüfen, dann neu starten.\n");
+    audit("user_migrate_abort", { reason: e.message });
+    process.exit(1);
+  }
+  for (const c of changes) {
+    const wort = { rename: "Benutzer umbenannt", repair: "Benutzername repariert", replace: "Eintrag ersetzt" }[c.art];
+    console.warn(`      ${wort}: ${zeige(c.from)} -> ${JSON.stringify(c.to)}`);
+    audit("user_migrate", { art: c.art, from: c.from, to: c.to });
+  }
+  console.warn("      Diese Konten manuell nachbereiten oder löschen (siehe README).\n");
+}
+
+migrateUsernames();
 
 let users = loadUsers();
 if (!users || users.length === 0) {
@@ -77,7 +246,11 @@ const findUser = (id) => users.find((u) => u.id === id);
 const findByName = (name) =>
   users.find((u) => u.username.toLowerCase() === String(name || "").toLowerCase());
 const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt });
-const countAdmins = () => users.filter((u) => u.role === "admin").length;
+// Ein Konto ohne passwordHash kommt nie herein (z. B. ein Migrations-Platzhalter). Es darf
+// deshalb nicht als Admin mitzählen - sonst schützt "letzter Admin" einen Zugang, den es
+// gar nicht gibt, und der echte Admin lässt sich herabstufen oder löschen.
+const kannAnmelden = (u) => typeof u.passwordHash === "string" && u.passwordHash.includes(":");
+const countAdmins = () => users.filter((u) => u.role === "admin" && kannAnmelden(u)).length;
 
 /* ================================================================== */
 /*  Sessions (im Speicher; Token im sessionStorage des Clients)       */
@@ -236,7 +409,11 @@ app.post("/api/login", (req, res) => {
   if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
   const { username, password } = req.body || {};
   const u = findByName(username);
-  if (!u || !verifyPwd(password, u.passwordHash)) {
+  // Typ explizit prüfen statt casten (wie in POST /api/users und der Passwortroute):
+  // pbkdf2Sync wirft bei allem, was kein String/Buffer ist. Ein fehlendes oder falsch
+  // typisiertes Passwort ist ein Fehlversuch wie jeder andere - dieselbe 401, dieselbe
+  // Zählung auf die Sperre, damit der Statuscode nicht verrät, ob es den Namen gibt.
+  if (!u || typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
     noteLoginFail(ip);
     audit("login_fail", { user: String(username || "").slice(0, 40), ip });
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
@@ -259,12 +436,23 @@ app.get("/api/users", auth, requireAdmin, (_req, res) => {
 
 app.post("/api/users", auth, requireAdmin, (req, res) => {
   const { username, password, role } = req.body || {};
-  if (!username || !password) return res.status(400).json({ error: "Name und Passwort erforderlich" });
+  // Typ explizit prüfen statt casten: String({}) ergäbe "[object Object]" als Benutzername.
+  if (typeof username !== "string" || typeof password !== "string" || !password) {
+    return res.status(400).json({ error: "Name und Passwort erforderlich" });
+  }
+  // Erst normalisieren, dann prüfen - sonst legt " admin " ein zweites, totes Konto an.
+  const name = username.trim();
+  if (!name) return res.status(400).json({ error: "Name und Passwort erforderlich" });
+  if (name.length < USERNAME_MIN || name.length > USERNAME_MAX) {
+    return res.status(400).json({ error: `Benutzername: ${USERNAME_MIN} bis ${USERNAME_MAX} Zeichen` });
+  }
   if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: "Ungültige Rolle" });
-  if (findByName(username)) return res.status(400).json({ error: "Benutzername bereits vergeben" });
+  // Vergleich case-insensitiv wie beim Login; Unicode-Normalform bewusst nicht angefasst,
+  // damit Prüfung und Login exakt dieselbe Regel benutzen (siehe findByName).
+  if (findByName(name)) return res.status(400).json({ error: "Benutzername bereits vergeben" });
   const u = {
     id: randomBytes(8).toString("hex"),
-    username: String(username).trim(),
+    username: name,
     passwordHash: hashPwd(password),
     role,
     mustChangePassword: true,
@@ -280,7 +468,8 @@ app.delete("/api/users/:id", auth, requireAdmin, (req, res) => {
   const u = findUser(req.params.id);
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
   if (u.id === req.user.id) return res.status(400).json({ error: "Eigenes Konto kann nicht gelöscht werden" });
-  if (u.role === "admin" && countAdmins() <= 1) return res.status(400).json({ error: "Letzter Admin kann nicht gelöscht werden" });
+  // Nur ein anmeldbarer Admin ist überhaupt einer der gezählten - ein Platzhalter darf weg.
+  if (u.role === "admin" && kannAnmelden(u) && countAdmins() <= 1) return res.status(400).json({ error: "Letzter Admin kann nicht gelöscht werden" });
   users = users.filter((x) => x.id !== u.id);
   saveUsers(users);
   // Sessions des gelöschten Benutzers beenden
@@ -294,7 +483,7 @@ app.put("/api/users/:id/role", auth, requireAdmin, (req, res) => {
   if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: "Ungültige Rolle" });
   const u = findUser(req.params.id);
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
-  if (u.role === "admin" && role !== "admin" && countAdmins() <= 1) {
+  if (u.role === "admin" && kannAnmelden(u) && role !== "admin" && countAdmins() <= 1) {
     return res.status(400).json({ error: "Letzter Admin kann nicht herabgestuft werden" });
   }
   u.role = role;
