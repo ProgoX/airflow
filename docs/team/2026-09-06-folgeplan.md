@@ -199,6 +199,47 @@ Statuscode ist seit AP6 identisch, der Zeitunterschied bleibt. Vorbestehend; dur
 (8 Versuche pro 15 min) praktisch gedeckelt, und Benutzernamen sind auf einem Vereins-Board ohnehin
 kein Geheimnis. Ort: `server/server.js`, Kurzschluss in der Login-Route.
 
+**Kein Mindest-Passwort beim Anlegen.** `POST /api/users` prüft nur `typeof password === "string" &&
+password`. Ein Admin kann ein Konto mit dem Passwort `"1"` anlegen; die 8-Zeichen-Regel gilt nur beim
+Wechsel. Bis zum erzwungenen Erstwechsel steht das Konto mit einem Ein-Zeichen-Passwort im Netz,
+geschützt nur durch die IP-Sperre.
+
+**Keine `maxPayload` am WebSocketServer.** `setConfig` ist für `dispatch` erlaubt, und `applyConfig`
+merged den Patch **ohne Whitelist** — ein Client kann beliebige Schlüssel in `config` schreiben, die
+persistiert und an alle Tablets verteilt werden. Ohne `maxPayload` gilt die ws-Voreinstellung von
+100 MiB; auch ein noch nicht authentifizierter Socket darf innerhalb der 5-Sekunden-Frist so viel
+senden. Zwei kleine Gegenmaßnahmen: `maxPayload` setzen und `applyConfig` auf bekannte Schlüssel
+beschränken.
+
+**`pickEditableAircraft` ist ungleichmäßig abgesichert.** Die Funktion fängt `(d && d.wb)` ab,
+dereferenziert zwei Zeilen später aber `d.cycleMin` ungeschützt — `pickEditableAircraft(null)` wirft.
+Aktuell nicht erreichbar, aber genau die Ungleichmäßigkeit, die anderswo bewusst geschlossen wurde.
+
+**Das README erwähnt den geänderten Passwortwechsel nicht.** Weder, dass der Selbstwechsel jetzt das
+bisherige Passwort verlangt, noch dass beim erzwungenen Erstwechsel `admin` einzutippen ist. Das war
+ein Punkt aus der Definition of Done von AP5 und ist offen geblieben.
+
+**Der Hinweis zur Mitternachtsgrenze bei Sperrzeiten fehlt im README** (unter „Gut zu wissen"). AP10
+macht die Grenze in der Fehlermeldung der Oberfläche sichtbar, die Dokumentation zieht nicht nach.
+
+---
+
+## Ein Fehler in der Commit-Aufteilung
+
+`7057821` (AP5) enthält **nur die Server-Hälfte** des Passwortwechsels. Die Client-Hälfte — das Feld
+„Aktuelles Passwort", `currentPassword` im Request-Body, der korrigierte Placeholder — liegt in
+`5b71ee4` (AP1), weil beide Pakete dieselbe Datei angefasst haben und der Koordinator sie nicht
+getrennt gestaged hat.
+
+Am Branch-Tip ist alles konsistent. Aber **jeder Zwischenstand zwischen `7057821` und `5b71ee4` ist
+kaputt**: Der Server verlangt `currentPassword`, der Client sendet keines — jeder Selbstwechsel endet
+mit 400, auch der erzwungene Erstwechsel. Niemand käme über den Erststart hinaus.
+
+Folgen:
+- **Nur den Branch-Tip ausrollen**, nie einen einzelnen Commit.
+- Die im Arbeitsplan vorgesehene Aufteilung „Release A = AP0–AP4, Release B = AP5–AP10" ist so nicht
+  mehr durchführbar. Wer sie will, muss die beiden Commits vorher auseinandersortieren.
+
 ---
 
 ## Grundsätzliches, das über einzelne Befunde hinausgeht
