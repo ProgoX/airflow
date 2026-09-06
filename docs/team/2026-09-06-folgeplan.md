@@ -145,12 +145,35 @@ sie ins Briefing und startet, dann sendet A ab. Danach steht die Gruppe gleichze
 Ziel-Backlog und kann nach der Landung ein zweites Mal fliegen — doppelte Zählung. Das AP2-No-op greift
 nicht, weil es an `fromWhere === "active"` hängt. Ort: `src/boardLogic.js`, `moveGroup`.
 
-**Die UI-Ebene ist nie im Browser geprüft worden.** Kein Tester hatte ein Browser-Werkzeug. Zwei
+**Die UI-Ebene wurde von keinem Tester im Browser geprüft.** Keiner hatte ein Browser-Werkzeug. Zwei
 Abnahmen haben das über SSR-Rendering mit `react-dom/server` weitgehend aufgefangen — AP4 und AP10 sind
-dadurch besser belegt als üblich —, aber offen bleiben: Fokuserhalt über den Sekundentakt,
-DOM-Stabilität (`$0.isConnected`), das tatsächliche Drucken über `printLoadSheet`, die
-Zahnrad-Sichtbarkeit für `kasse`/`groundcrew`/`viewer`, dass „Abbrechen" wirklich schließt, die realen
-CSV-Downloads, und der Zwei-Browser-Rauchtest über den vollen Zyklus.
+dadurch besser belegt als üblich. Ein **einfacher Rauchtest wurde nachträglich vom Koordinator
+durchgeführt** (siehe unten); der Zwei-Browser-Test steht weiterhin aus.
+
+### Rauchtest vom 2026-09-06 (ein Browser, frischer Build, leeres `data/`)
+
+Bestanden:
+
+| Schritt | Ergebnis |
+|---|---|
+| Anmeldung `admin/admin` | Zwangswechsel erscheint, mit dem Feld „Aktuelles Passwort" |
+| Falsches altes Passwort | „Aktuelles Passwort falsch", abgelehnt |
+| Placeholder im Feld „Neues Passwort" | „mind. 8 Zeichen" |
+| Board nach dem Wechsel | lädt, WebSocket verbunden, beide Beispielflieger sichtbar |
+| W&B-Rechnung | 82-kg-Gast → D-KEWW 757/770 kg (98 %), Empfehlung zuerst, beide Flieger als Option |
+| Buchung → Briefing → Start → Landung | vollständig, Zähler auf 1 Flug / 1 Gast |
+| `data/board.json` | `flightLog` mit `createdTs`, `briefingTs`, `takeoffTs`, `landTs`; Umlaute erhalten |
+| `data/audit.log` | vollständig, inklusive `user_password_fail` |
+| Rolle `dispatch` (AP4) | Zahnrad da, Benutzerverwaltung weg, Anlegen/Löschen/Import weg, alle drei Exporte da, W&B-Editor 16/16 Felder `disabled`, kein Speichern-Button, Hinweis „Nur Admins können W&B-Werte ändern." |
+
+Genau ein Konsolenfehler: ein `403` während des erzwungenen Passwortwechsels — das ist die Sperre, die
+greifen soll.
+
+**Weiterhin ungeprüft:** Live-Sync unter echter Gleichzeitigkeit (zwei Browser), der
+Beladeplan-Druck über `printLoadSheet` (Auto-Druck war für den Test abgeschaltet, weil ein
+Druckdialog die Automatisierung blockiert), die Migration gegen eine **echte** produktive
+`users.json`, Fokuserhalt über den Sekundentakt, das Verhalten auf einem Tablet-Viewport, die
+Zahnrad-Sichtbarkeit für `kasse`/`groundcrew`/`viewer` und die realen CSV-Downloads.
 
 ### Gering
 
