@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, seedFleet, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num } from "./boardLogic.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -180,8 +180,6 @@ function* permIdx(pool, n) {
     for (const t of permIdx(rest, n - 1)) yield [pool[i], ...t];
   }
 }
-const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
-
 function wbComplete(wb) {
   return !!wb && num(wb.mtow) > 0 && num(wb.emptyW) > 0 &&
     Array.isArray(wb.seats) && wb.seats.length >= 1 &&
@@ -528,7 +526,6 @@ export default function RundflugBoard() {
 
   // Modals
   const [booking, setBooking] = useState(false);
-  const [bookingFor, setBookingFor] = useState(null);
   const [detailId, setDetailId] = useState(null);
   const [showFleet, setShowFleet] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
@@ -688,7 +685,7 @@ export default function RundflugBoard() {
           <div><h1>{cfg.title || "Rundflug-Dispatch"}</h1><p>{cfg.subtitle || ""}</p></div>
         </div>
         {canBook && (
-          <button className="rb-primary" onClick={() => { setBookingFor(null); setBooking(true); }}><Plus size={18} /> Neue Buchung</button>
+          <button className="rb-primary" onClick={() => setBooking(true)}><Plus size={18} /> Neue Buchung</button>
         )}
         <div className="rb-stats">
           <Stat color={STATUS.frei.color} value={count("frei")} label="frei" />
@@ -759,7 +756,7 @@ export default function RundflugBoard() {
       )}
 
       {booking && (
-        <BookingModal fleet={fleet} preselect={bookingFor} onClose={() => setBooking(false)}
+        <BookingModal fleet={fleet} onClose={() => setBooking(false)}
           onStartNow={(id, g) => { startNow(id, g); const ac = fleet.find((a) => a.id === id); if (cfg.autoPrint !== false) printForBriefing(ac, g); setBooking(false); }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
@@ -772,8 +769,7 @@ export default function RundflugBoard() {
           onPrint={(g) => printForBriefing(detail, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
-          onAdd={() => { setBookingFor(detail.id); setDetailId(null); setBooking(true); }}
-          onAddPassenger={doAddPassenger} onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
+          onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
       )}
       {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
@@ -902,7 +898,7 @@ function Stat({ color, value, label, sub }) {
 /* ================================================================== */
 /*  Booking Modal                                                     */
 /* ================================================================== */
-function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddToGroup }) {
+function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
@@ -1158,90 +1154,6 @@ function BookingModal({ fleet, preselect, onClose, onStartNow, onBacklog, onAddT
 }
 
 /* ================================================================== */
-/*  Add Passenger Modal                                               */
-/* ================================================================== */
-function AddPassengerModal({ ac, group, where, groupId, onClose, onConfirm }) {
-  const [name, setName] = useState("");
-  const [weight, setWeight] = useState("");
-  const [result, setResult] = useState(null);
-
-  const existingWeights = groupWeights(group);
-  const existingPassengers = groupPassengers(group);
-  const cap = capOf(ac);
-  const freeSeats = cap - group.guests;
-
-  useEffect(() => {
-    const w = Number(weight);
-    if (w > 0) {
-      const allW = [...existingWeights, w];
-      const ev = evaluateWB(ac.wb, allW, group.pilotW);
-      setResult(ev);
-    } else {
-      setResult(null);
-    }
-  }, [weight]); // eslint-disable-line
-
-  const submit = () => {
-    if (!result || result.state !== "ok") return;
-    const newPassenger = { id: uid(), name: name.trim() || `Gast ${group.guests + 1}`, weight: Number(weight) };
-    const newPassengers = [...existingPassengers, newPassenger];
-    const newWeights = newPassengers.map((p) => p.weight);
-    const updatedGroup = {
-      ...group,
-      guests: group.guests + 1,
-      weights: newWeights,
-      passengers: newPassengers,
-      totalKg: Math.round(result.totalW),
-      cg: result.cg,
-      seating: result.seating,
-    };
-    onConfirm(updatedGroup);
-  };
-
-  const reason = (st) => ({ cap: "Kapazität überschritten", weight: "Übergewicht", cg: "Schwerpunkt außerhalb", incomplete: "W&B fehlt" }[st] || st);
-
-  return (
-    <Modal onClose={onClose} title={`Person hinzufügen · ${ac.reg}`} accent={AMBER}>
-      <div className="rb-form">
-        <p className="rb-hint" style={{ marginTop: 0 }}>
-          Aktuelle Gruppe: {group.guests} {group.guests === 1 ? "Gast" : "Gäste"} · {group.guests} / {cap} Plätzen belegt.
-          Noch {freeSeats} {freeSeats === 1 ? "Platz" : "Plätze"} frei.
-        </p>
-        <div className="rb-split">
-          <div className="rb-field"><label>Name (optional)</label>
-            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={`Gast ${group.guests + 1}`} />
-          </div>
-          <div className="rb-field"><label>Gewicht (kg)</label>
-            <input type="number" inputMode="numeric" min="1" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="kg" />
-          </div>
-        </div>
-
-        {result && result.state === "ok" && (
-          <div className="rb-seating">
-            <span className="rb-seating-h"><Check size={12} /> W&B ok · neue Gesamtmasse</span>
-            <div className="rb-seating-rows">
-              {result.seating.map((s, i) => (
-                <span key={i} className="rb-seat-row"><b>{s.seat}</b> ← {s.weight} kg</span>
-              ))}
-            </div>
-            <span className="rb-seating-cg">{Math.round(result.totalW)} kg · CG {result.cg.toFixed(2)} {ac.wb?.unit}</span>
-          </div>
-        )}
-        {result && result.state !== "ok" && (
-          <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> {reason(result.state)} – Person passt nicht.</div>
-        )}
-      </div>
-      <div className="rb-modal-foot">
-        <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
-        <button className="rb-go" disabled={!result || result.state !== "ok"} onClick={submit}>
-          <UserPlus size={16} /> Hinzufügen
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-/* ================================================================== */
 /*  Move Group Modal                                                  */
 /* ================================================================== */
 function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm }) {
@@ -1373,10 +1285,83 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 }
 
 /* ================================================================== */
+/*  GroupRow · eine Buchungsgruppe im Detail-Modal                    */
+/*  Bewusst auf Modulebene: als Funktion im Render-Body von           */
+/*  DetailModal wäre sie bei jedem Render ein neuer Komponententyp –  */
+/*  React würde den Teilbaum wegwerfen und neu mounten, im Sekunden-  */
+/*  takt des Board-Ticks. Alles aus dem früheren Closure kommt daher  */
+/*  als Prop herein.                                                  */
+/* ================================================================== */
+function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canBook,
+  onPrint, onMove, onRemovePassenger, onTakeoff, onLand, onCancel }) {
+  const passengers = groupPassengers(g);
+  return (
+    <div>
+      <div className="rb-active-head">
+        <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
+        {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
+        <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
+      </div>
+      {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
+      {isActive && (() => { const od = overdueMin(ac); return od ? <div className="rb-grp-overdue"><AlertTriangle size={13} /> Überfällig: {od} min über geplanter Dauer</div> : null; })()}
+      {/* Passenger list */}
+      {passengers.length > 0 && (
+        <div className="rb-pass-list">
+          {passengers.map((p, i) => (
+            <span key={p.id || i} className="rb-pass-item">
+              <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.ticket ? ` · #${p.ticket}` : ""}{p.child ? " · Kind" : ""}</span>
+              <span className="rb-pass-weight">{p.weight} kg</span>
+              {canEditPassengers && passengers.length > 1 && (
+                <button className="rb-pass-del" title="Entfernen" onClick={() => {
+                  const newPassengers = passengers.filter((_, j) => j !== i);
+                  const newWeights = newPassengers.map((pp) => pp.weight);
+                  if (newPassengers.length === 0) return;
+                  const ev = evaluateWB(ac.wb, newWeights, g.pilotW);
+                  if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
+                  const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
+                    totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating };
+                  onRemovePassenger(ac.id, isActive ? "active" : "backlog", isActive ? undefined : g.id, updatedGroup);
+                }}><X size={11} /></button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+      {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
+      {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
+      <div className="rb-detail-actions">
+        {(canBook || canOperate) && (
+          <button className="rb-mini" onClick={() => onPrint(g)} title="Beladeplan für den Piloten drucken">
+            <Printer size={14} /> Beladeplan
+          </button>
+        )}
+        {/* Eine Gruppe in der Luft wird nicht verschoben – sie kann nur
+            landen. Im Briefing (kein Flug stattgefunden) und für
+            Backlog-Gruppen bleibt „Verschieben" erhalten. */}
+        {canDispatch && !(isActive && ac.status === "luft") && (
+          <button className="rb-mini" onClick={() => onMove({
+            where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
+          })}>
+            <ArrowLeftRight size={14} /> Verschieben
+          </button>
+        )}
+        {isActive && canOperate && ac.status === "briefing" && (
+          <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
+          <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>
+        )}
+        {isActive && canOperate && ac.status === "luft" && (
+          <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
 function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
-  onRemove, onToggleAus, onAdd, onAddBlock, onRemoveBlock, onAddPassenger, onRemovePassenger, onMoveGroup, onPrint }) {
+  onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onPrint }) {
 
   const s = STATUS[ac.status];
   const a = ac.active;
@@ -1386,93 +1371,28 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
   const [bEnd, setBEnd] = useState(addMin(nowHM(), 25));
   const [bReason, setBReason] = useState("");
 
-  // Add passenger state
-  const [addPassFor, setAddPassFor] = useState(null); // {where:'active'|'backlog', group, groupId?}
+  const [bError, setBError] = useState("");
   // Move group state
   const [moveFor, setMoveFor] = useState(null); // {where, group, groupId?}
 
   const addBlk = () => {
-    if (hmToMs(bEnd, Date.now()) > hmToMs(bStart, Date.now())) {
-      onAddBlock({ start: bStart, end: bEnd, reason: bReason.trim() });
-      setBReason("");
+    // hmToMs legt Start und Ende auf den heutigen Tag – eine Sperre über
+    // Mitternacht ist damit konstruktionsbedingt nicht darstellbar. Statt
+    // still nichts zu tun, sagen wir das hier auch.
+    if (hmToMs(bEnd, Date.now()) <= hmToMs(bStart, Date.now())) {
+      setBError("Ende muss nach dem Start liegen. Sperren über Mitternacht bitte in zwei Sperren aufteilen (z. B. 23:40–23:59 und 00:00–00:10).");
+      return;
     }
+    onAddBlock({ start: bStart, end: bEnd, reason: bReason.trim() });
+    setBReason("");
+    setBError("");
   };
   const quickBlock = (min) => { const start = nowHM(); onAddBlock({ start, end: addMin(start, min), reason: `+${min} min` }); };
-
-  const handleAddPassenger = (updatedGroup) => {
-    onAddPassenger(ac.id, addPassFor.where, addPassFor.groupId, updatedGroup);
-    setAddPassFor(null);
-  };
 
   const handleMoveGroup = (params) => {
     onMoveGroup(params);
     setMoveFor(null);
     onClose();
-  };
-
-  const GroupRow = ({ g, isActive, canEditPassengers }) => {
-    const passengers = groupPassengers(g);
-    const freeSeats = Math.max(0, cap - g.guests);
-    return (
-      <div>
-        <div className="rb-active-head">
-          <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
-          {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
-          <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
-        </div>
-        {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
-        {isActive && (() => { const od = overdueMin(ac); return od ? <div className="rb-grp-overdue"><AlertTriangle size={13} /> Überfällig: {od} min über geplanter Dauer</div> : null; })()}
-        {/* Passenger list */}
-        {passengers.length > 0 && (
-          <div className="rb-pass-list">
-            {passengers.map((p, i) => (
-              <span key={p.id || i} className="rb-pass-item">
-                <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.ticket ? ` · #${p.ticket}` : ""}{p.child ? " · Kind" : ""}</span>
-                <span className="rb-pass-weight">{p.weight} kg</span>
-                {canEditPassengers && passengers.length > 1 && (
-                          <button className="rb-pass-del" title="Entfernen" onClick={() => {
-                    const newPassengers = passengers.filter((_, j) => j !== i);
-                    const newWeights = newPassengers.map((pp) => pp.weight);
-                    if (newPassengers.length === 0) return;
-                    const ev = evaluateWB(ac.wb, newWeights, g.pilotW);
-                    if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
-                    const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
-                      totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating };
-                    onRemovePassenger(ac.id, isActive ? "active" : "backlog", isActive ? undefined : g.id, updatedGroup);
-                  }}><X size={11} /></button>
-                )}
-              </span>
-            ))}
-          </div>
-        )}
-        {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
-        {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
-        <div className="rb-detail-actions">
-          {(canBook || canOperate) && (
-            <button className="rb-mini" onClick={() => onPrint(g)} title="Beladeplan für den Piloten drucken">
-              <Printer size={14} /> Beladeplan
-            </button>
-          )}
-          {/* Eine Gruppe in der Luft wird nicht verschoben – sie kann nur
-              landen. Im Briefing (kein Flug stattgefunden) und für
-              Backlog-Gruppen bleibt „Verschieben" erhalten. */}
-          {canDispatch && !(isActive && ac.status === "luft") && (
-            <button className="rb-mini" onClick={() => setMoveFor({
-              where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
-            })}>
-              <ArrowLeftRight size={14} /> Verschieben
-            </button>
-          )}
-          {isActive && canOperate && ac.status === "briefing" && (
-            <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
-            <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>
-          )}
-          {isActive && canOperate && ac.status === "luft" && (
-            <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
-          )}
-        </div>
-      </div>
-    );
   };
 
   return (
@@ -1490,7 +1410,10 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           <h4>Aktiver Flug</h4>
           {a ? (
             <div className="rb-active-card">
-              <GroupRow g={a} isActive={true} canEditPassengers={canBook} />
+              <GroupRow g={a} isActive={true} canEditPassengers={canBook}
+                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+                onPrint={onPrint} onMove={setMoveFor} onRemovePassenger={onRemovePassenger}
+                onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
         </div>
@@ -1514,7 +1437,10 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
                   {!canDispatch && canBook && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                 </div>
               </div>
-              <GroupRow g={g} isActive={false} canEditPassengers={canBook} />
+              <GroupRow g={g} isActive={false} canEditPassengers={canBook}
+                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+                onPrint={onPrint} onMove={setMoveFor} onRemovePassenger={onRemovePassenger}
+                onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ))}
         </div>
@@ -1546,6 +1472,11 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
               <button className="rb-mini" title="Ab jetzt 15 min sperren" onClick={() => quickBlock(15)}>+15 min</button>
               <button className="rb-mini" title="Ab jetzt 30 min sperren" onClick={() => quickBlock(30)}>+30 min</button>
             </div>
+            {bError && (
+              <div className="rb-empty2" style={{ color: RED, borderColor: RED + "55" }} role="alert">
+                <AlertTriangle size={14} /> {bError}
+              </div>
+            )}
           </div>
         )}
 
@@ -1555,10 +1486,6 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
         </div>
       </Modal>
 
-      {addPassFor && (
-        <AddPassengerModal ac={ac} group={addPassFor.group} where={addPassFor.where} groupId={addPassFor.groupId}
-          onClose={() => setAddPassFor(null)} onConfirm={handleAddPassenger} />
-      )}
       {moveFor && (
         <MoveGroupModal fromAc={ac} group={moveFor.group} fromWhere={moveFor.where} fleet={fleet}
           onClose={() => setMoveFor(null)} onConfirm={handleMoveGroup} />
@@ -1822,8 +1749,19 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   );
 }
 
+/* Entwurf für den Editor: wb und seats müssen existieren, sonst wirft der
+ * Editor an genau den Fliegern, für die er da ist. Unvollständige W&B
+ * entstehen z. B. beim Flottenimport (Normalizer setzt wb: a.wb || {}) oder
+ * durch eine ältere board.json. Fehlende Zahlenfelder bleiben leer –
+ * pickEditableAircraft normalisiert sie beim Speichern zu 0. */
+const wbDraft = (ac) => {
+  const d = JSON.parse(JSON.stringify(ac || {}));
+  const wb = d.wb || {};
+  return { ...d, wb: { ...wb, seats: Array.isArray(wb.seats) ? wb.seats : [] } };
+};
+
 function WBEditor({ ac, readOnly, onCancel, onSave }) {
-  const [d, setD] = useState(JSON.parse(JSON.stringify(ac)));
+  const [d, setD] = useState(() => wbDraft(ac));
   const set = (k, v) => setD({ ...d, [k]: v });
   const setW = (k, v) => setD({ ...d, wb: { ...d.wb, [k]: v } });
   const setSeat = (i, k, v) => { const seats = d.wb.seats.map((s, j) => (j === i ? { ...s, [k]: v } : s)); setD({ ...d, wb: { ...d.wb, seats } }); };
@@ -1845,8 +1783,8 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
     <Modal onClose={onCancel} title={`W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
       <div className="rb-form">
         <div className="rb-split">
-          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></div>
-          <div className="rb-field"><label>Typ</label><input value={d.type} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></div>
+          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg || ""} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></div>
+          <div className="rb-field"><label>Typ</label><input value={d.type || ""} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></div>
         </div>
         <div className="rb-split">
           <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} disabled={readOnly} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
@@ -1875,9 +1813,9 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
         <div className="rb-section-h"><Users size={14} /> Gastsitze</div>
         <div className="rb-seats-edit">
           {d.wb.seats.map((s, i) => (
-            <div key={s.id} className="rb-seat-edit">
-              <input className="rb-seat-name" value={s.name} disabled={readOnly} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
-              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm} disabled={readOnly} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
+            <div key={s.id || i} className="rb-seat-edit">
+              <input className="rb-seat-name" value={s.name || ""} disabled={readOnly} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
+              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm ?? ""} disabled={readOnly} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
               <button className="rb-mini danger" disabled={readOnly || d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
             </div>
           ))}
@@ -1900,7 +1838,7 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
 }
 
 function Num({ label, v, set, step, disabled }) {
-  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v} disabled={disabled} onChange={(e) => set(e.target.value)} /></div>);
+  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v ?? ""} disabled={disabled} onChange={(e) => set(e.target.value)} /></div>);
 }
 function Unit({ v, set, disabled }) {
   return (<div className="rb-field"><label>Einheit Arm</label>

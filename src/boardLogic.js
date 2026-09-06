@@ -48,10 +48,10 @@ export function applyConfig(config, a) {
  * ------------------------------------------------------------------ */
 export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb"];
 
-/* Zahl-Helfer wie im Client (RundflugBoard.num): leere und ungültige
- * Eingaben werden zu 0, damit aus einem Textfeld nie NaN in die W&B-Werte
- * gerät. */
-const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
+/* Zahl-Helfer, geteilt mit dem Client (RundflugBoard importiert ihn von
+ * hier): leere und ungültige Eingaben werden zu 0, damit aus einem
+ * Textfeld nie NaN in die W&B-Werte gerät. */
+export const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
 
 /* ------------------------------------------------------------------ *
  *  pickEditableAircraft(entwurf) -> Payload für saveAircraft (pure)
