@@ -26,6 +26,8 @@ const overdueMin = (ac) => {
   return elapsedM > planned + OVERDUE_BUFFER_MIN ? Math.round(elapsedM - planned) : null;
 };
 const COPYRIGHT = "Silvan Hausmann · AKAFLIEG Freiburg";
+/* Version: in vite.config.js beim Build aus "git describe" gesetzt (Fallback "unbekannt") */
+const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "unbekannt";
 
 /* ---- Datei-Download / Datum-Helfer ---- */
 function downloadFile(name, content, mime) {
@@ -324,6 +326,7 @@ function LoginPage({ onLogin }) {
           </div>
           <h1 style={{ fontFamily: "'Oswald'", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>{brand.title || "Rundflug-Dispatch"}</h1>
           {brand.subtitle ? <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>{brand.subtitle}</p> : null}
+          <p className="rb-version">Version {APP_VERSION}</p>
         </div>
         <form className="rb-login-form" onSubmit={submit}>
           <div className="rb-field">
@@ -678,6 +681,7 @@ export default function RundflugBoard() {
     <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
       <style>{CSS}</style>
       <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
+      <div className="rb-version rb-version-fixed">Version {APP_VERSION}</div>
 
       <header className="rb-header">
         <div className="rb-brand">
@@ -1870,6 +1874,13 @@ const CSS = `
 .rb-viewtoggle button{display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;color:var(--txt2);font-size:12.5px;font-weight:700;padding:7px 12px;border-radius:7px;cursor:pointer;}
 .rb-viewtoggle button.on{background:var(--accent,#22D3EE);color:#04212a;}
 .rb-copyright{position:fixed;right:18px;bottom:12px;font-size:12px;letter-spacing:.04em;color:var(--txt2);opacity:.16;pointer-events:none;user-select:none;z-index:0;font-family:'Oswald','Oswald',sans-serif;text-transform:uppercase;}
+.rb-version{margin:0;font-family:'JetBrains Mono';font-size:11px;letter-spacing:.03em;color:var(--txt3);}
+.rb-login-brand .rb-version{margin-top:8px;}
+/* Im Board liegt die Versionszeile über dem Raster: wie .rb-copyright rein
+   dekorativ, damit Taps und Wischgesten die Dispatch-Buttons darunter erreichen
+   und ein Long-Press auf dem Tablet keine Textauswahl öffnet. Auf der
+   Anmeldeseite steht .rb-version im Fluss und bleibt bewusst markierbar. */
+.rb-version-fixed{position:fixed;right:18px;bottom:30px;opacity:.55;pointer-events:none;user-select:none;z-index:0;}
 .rb-bookings{position:relative;flex:1;overflow:auto;padding:18px 20px;}
 .rb-bookings-bg{position:absolute;inset:0;display:flex;flex-wrap:wrap;gap:30px;align-content:center;justify-content:center;opacity:.05;pointer-events:none;z-index:0;}
 .rb-bg-plane{display:flex;flex-direction:column;align-items:center;gap:4px;color:var(--txt);}
