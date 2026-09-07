@@ -542,11 +542,35 @@ const server = http.createServer(app);
 /* ================================================================== */
 /*  WebSocket: Live-Sync mit Token-Auth                               */
 /* ================================================================== */
-const wss = new WebSocketServer({ server });
+/* maxPayload: ohne Begrenzung nimmt ws bis zu 100 MiB je Nachricht an -
+   auch von einem Socket, der sich noch gar nicht angemeldet hat. */
+const wss = new WebSocketServer({ server, maxPayload: 512 * 1024 });
 
+/* Einen Socket auf den autoritativen Stand setzen. Die Rolle kommt frisch
+   aus der Benutzerdatei, nicht aus dem beim Verbinden gemerkten Wert -
+   sonst behielte ein herabgestufter Admin seine Schaltflächen bis zum
+   nächsten Neuladen. */
+function sendState(ws, u) {
+  if (ws.readyState !== 1) return;
+  try {
+    ws.send(JSON.stringify({
+      type: "state", fleet: state.fleet, config: state.config,
+      role: u.role, username: u.username, userId: u.id,
+    }));
+  } catch (_) {}
+}
+
+/* Nur an angemeldete Sockets. Wer die auth-Nachricht nicht geschickt hat,
+   bekommt nichts - vorher lief hier der komplette Stand inklusive
+   Gästenamen an jeden offenen Socket. */
 function broadcast() {
-  const msg = JSON.stringify({ type: "state", fleet: state.fleet, config: state.config });
-  wss.clients.forEach((c) => { if (c.readyState === 1) c.send(msg); });
+  wss.clients.forEach((c) => {
+    if (c.readyState !== 1 || !c._user) return;
+    const u = findUser(c._user.userId);
+    if (!u) return;
+    if (u.role !== c._user.role) c._user = { ...c._user, role: u.role };
+    sendState(c, u);
+  });
 }
 
 function presenceList() {
@@ -579,24 +603,53 @@ wss.on("connection", (ws) => {
       authed = true; token = m.token; clearTimeout(authTimer);
       ws.role = user.role;
       ws._user = { username: user.username, role: user.role, userId: user.id };
-      ws.send(JSON.stringify({
-        type: "state", fleet: state.fleet, config: state.config,
-        role: user.role, username: user.username, userId: user.id,
-      }));
+      sendState(ws, user);
       broadcastPresence();
       return;
     }
 
     const u = sessionUser(token);
     if (!u) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
-    if (u.mustChangePassword) return;                 // bis Passwortwechsel keine Aktionen
-    if (!mayPerform(u.role, m.type)) return;          // unerlaubt -> ignorieren
-    if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
-    else state.fleet = applyAction(state.fleet, m);
+
+    /* Abgelehnte Aktionen nicht mehr stumm verwerfen: der Client hat sie
+       optimistisch bereits angewandt und wiche sonst dauerhaft ab - bis
+       irgendjemand anders irgendeine erlaubte Aktion auslöst. Deshalb
+       Ablehnung melden und den autoritativen Stand hinterherschicken. */
+    const ablehnen = (grund) => {
+      try { ws.send(JSON.stringify({ type: "actionRejected", action: m.type, reason: grund })); } catch (_) {}
+      sendState(ws, u);
+      audit("action_denied", { user: u.username, role: u.role, type: m.type, reason: grund });
+    };
+    if (u.mustChangePassword) return ablehnen("mustChangePassword");
+    if (!mayPerform(u.role, m.type)) return ablehnen("forbidden");
+
+    /* applyAction lief hier ohne Netz: ein TypeError aus dem Reducer hat den
+       ganzen Prozess beendet und damit das Board für alle Tablets. */
+    try {
+      if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
+      else state.fleet = applyAction(state.fleet, m);
+    } catch (e) {
+      console.error(`\n  ⛔  Aktion "${m.type}" fehlgeschlagen: ${e.message}\n`);
+      audit("action_error", { user: u.username, role: u.role, type: m.type, error: String(e.message || e) });
+      return ablehnen("error");
+    }
     persist();
     broadcast();
     audit("action", { user: u.username, role: u.role, type: m.type, acId: m.acId });
   });
+});
+
+/* Letzte Reißleine. Am Veranstaltungstag ist ein Board, das weiterläuft und
+   den Fehler protokolliert, besser als ein beendeter Prozess - der nimmt
+   allen Tablets gleichzeitig die Arbeitsgrundlage. Die Ursache steht im
+   Log und im Audit; wer sie sucht, findet sie dort. */
+process.on("uncaughtException", (e) => {
+  console.error(`\n  ⛔  Unerwarteter Fehler, Server läuft weiter:\n${e && e.stack ? e.stack : e}\n`);
+  audit("server_error", { error: String((e && e.message) || e) });
+});
+process.on("unhandledRejection", (e) => {
+  console.error(`\n  ⛔  Unbehandelte Promise-Ablehnung, Server läuft weiter: ${(e && e.message) || e}\n`);
+  audit("server_error", { error: String((e && e.message) || e), art: "rejection" });
 });
 
 server.listen(PORT, () => {

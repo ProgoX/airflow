@@ -164,6 +164,13 @@ function printLoadSheet(ac, g, cfg) {
   } catch (_) {}
 }
 
+/* Warum eine Aktion abgelehnt wurde – der Server schickt den Grund mit. */
+const REJECT_TEXT = {
+  forbidden: "Diese Aktion ist für deine Rolle nicht erlaubt. Der Stand wurde vom Server neu geladen.",
+  mustChangePassword: "Erst das Passwort ändern, dann sind Aktionen möglich.",
+  error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
+};
+
 const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
   dispatch: { label: "Dispatch", color: "#22D3EE", Icon: Plane },
@@ -545,6 +552,14 @@ export default function RundflugBoard() {
   const [presence, setPresence] = useState([]);
   useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
+  const [rejected, setRejected] = useState(null);
+  // Hinweis nach ein paar Sekunden von selbst ausblenden - er darf die
+  // Bedienung am Stand nicht blockieren.
+  useEffect(() => {
+    if (!rejected) return;
+    const t = setTimeout(() => setRejected(null), 6000);
+    return () => clearTimeout(t);
+  }, [rejected]);
   const [, setTick] = useState(0);
 
   // Auth
@@ -602,15 +617,29 @@ export default function RundflugBoard() {
             return;
           }
           if (m.type === "presence") { setPresence(m.users || []); return; }
+          if (m.type === "actionRejected") {
+            // Der Server hat die Aktion verworfen; die gleich folgende
+            // state-Nachricht setzt den lokalen Stand wieder gerade.
+            setRejected(REJECT_TEXT[m.reason] || REJECT_TEXT.forbidden);
+            return;
+          }
           if (m.type === "state") {
             setFleet(m.fleet);
             if (m.config) setCfg(m.config);
-            if (m.role) { setRole(m.role); setUsername(m.username); setUserId(m.userId); }
+            if (m.role) {
+              setRole(m.role); setUsername(m.username); setUserId(m.userId);
+              // Auch merken: sonst rendert das Board nach einem Neuladen kurz
+              // mit der alten Rolle, bis der Server geantwortet hat.
+              try { sessionStorage.setItem("rb_role", m.role); } catch (_) {}
+            }
             setAuthStatus("ready");
           }
         } catch (_) {}
       };
-      ws.onclose = () => { setConnected(false); if (!stop) setTimeout(connect, 1500); };
+      // stop=true heißt: diese Verbindung wurde bewusst abgeräumt. Ohne die
+      // Prüfung setzt ihr onclose die Anzeige auf "offline", obwohl die
+      // Nachfolgeverbindung längst steht.
+      ws.onclose = () => { if (stop) return; setConnected(false); setTimeout(connect, 1500); };
       ws.onerror = () => { try { ws.close(); } catch (_) {} };
     };
     connect();
@@ -677,8 +706,10 @@ export default function RundflugBoard() {
     return <LoginPage onLogin={(data) => {
       setRole(data.role); setUsername(data.username); setUserId(data.userId);
       if (data.mustChange) setMustChange(true);
-      setAuthStatus("ws-connecting");
-      setTimeout(() => setAuthStatus("connecting"), 50);
+      // Ein Zustandswechsel genügt: der WS-Effekt hängt an authStatus und
+      // läuft dadurch an. Der frühere Zwischenschritt über "ws-connecting"
+      // hat ihn zweimal ausgelöst und zwei Verbindungen aufgebaut.
+      setAuthStatus("connecting");
     }} />;
   }
   if (mustChange) {
@@ -781,6 +812,13 @@ export default function RundflugBoard() {
           <button className="rb-icon-btn" title="Abmelden" onClick={logout}><LogOut size={18} /></button>
         </div>
       </header>
+
+      {rejected && (
+        <div className="rb-rejected" role="status">
+          <AlertTriangle size={15} /> {rejected}
+          <button className="rb-rejected-x" onClick={() => setRejected(null)} title="Ausblenden"><X size={14} /></button>
+        </div>
+      )}
 
       {view === "board" ? (
         <main className="rb-grid">
@@ -1911,6 +1949,8 @@ const CSS = `
 .rb-counter{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:'JetBrains Mono';white-space:nowrap;}
 .rb-counter b{color:var(--txt);font-weight:800;}
 .rb-counter-sep{opacity:.4;}
+.rb-rejected{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:10px;}
+.rb-rejected-x{margin-left:auto;background:transparent;border:none;color:#F0506E;cursor:pointer;display:inline-flex;padding:2px;}
 .rb-slotfree{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:'JetBrains Mono';}
 .rb-slotfree-h{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;opacity:.7;}
 .rb-slotfree-e{white-space:nowrap;}
