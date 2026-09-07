@@ -140,6 +140,13 @@ Umgesetzt:
   Nachricht gesendet
 * Atomares Speichern (temp + rename) für `board.json` / `users.json`
 * Audit-Log nach `data/audit.log` (Login, Logout, Benutzerverwaltung, Aktionen)
+* Passwortwechsel verlangt das bisherige Passwort – auch beim erzwungenen
+  Erstwechsel (dort also `admin` eintippen). Nur der Admin-Reset für ein
+  **fremdes** Konto kommt ohne aus und verwirft dabei dessen Sitzungen
+* Abgelehnte Aktionen werden dem Client gemeldet und der Stand nachgezogen,
+  statt sie stumm zu verwerfen (`action_denied` im Audit-Log)
+* Der Board-Stand geht nur an angemeldete WebSocket-Verbindungen
+* CSV-Exporte neutralisieren Zellen, die Excel als Formel lesen würde
 
 Offen / optional:
 
@@ -174,10 +181,42 @@ Die App läuft als **Node.js-Anwendung auf dem Hetzner-Webhosting**, verwaltet
 | Arbeitsverzeichnis | `public_html/airflow`    |
 | Node-Version       | 24                       |
 | Domain             | `airflow.akaflieg-freiburg.de` |
+| Umgebungsvariable  | `TRUST_PROXY=1`          |
 
 `app.cjs` ist nur ein CommonJS-Wrapper, der den eigentlichen ESM-Server
 (`server/server.js`) per dynamischem `import()` lädt – konsoleH/Passenger
 erwartet einen CommonJS-Einstiegspunkt.
+
+### Umgebungsvariablen
+
+| Variable      | Vorgabe | Bedeutung |
+| ------------- | ------- | --------- |
+| `PORT`        | `3000`  | Port, auf dem der Server lauscht |
+| `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. |
+
+**`TRUST_PROXY=1` gehört auf dem Webhosting gesetzt.** Ohne die Variable
+ignoriert der Server `X-Forwarded-For` – dann sieht er nur die IP des Proxys,
+und das Login-Limit von 8 Fehlversuchen pro 15 Minuten zählt **alle** Nutzer
+auf einen gemeinsamen Zähler: acht Vertipper am Stand sperren dann das ganze
+Board. Außerdem entfällt der HSTS-Header, weil `req.secure` ohne den Header
+`false` bleibt.
+
+Umgekehrt darf sie **nicht** gesetzt sein, wenn der Server direkt erreichbar
+ist (etwa beim lokalen `npm start`): dann könnte jeder `X-Forwarded-For` frei
+setzen und das Login-Limit mit jedem Versuch umgehen. Deshalb ist die Vorgabe
+aus.
+
+Welcher Modus läuft, steht beim Start im Log:
+
+```
+trust proxy: AN – Client-IP aus X-Forwarded-For, HSTS über X-Forwarded-Proto
+```
+
+Nach dem Ausrollen einmal prüfen, dass HSTS wirklich ankommt:
+
+```bash
+curl -sI https://airflow.akaflieg-freiburg.de | grep -i strict-transport
+```
 
 **Erstinstallation:** Repo nach `~/public_html/airflow` klonen,
 `npm install && npm run build`, dann in konsoleH unter *Einstellungen →

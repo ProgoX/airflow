@@ -13,6 +13,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes } from "crypto";
 import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction } from "../src/boardLogic.js";
+import { createLoginLimiter } from "./loginLimiter.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -271,10 +272,11 @@ function sessionUser(token) {
   if (!u) { sessions.delete(token); return null; }
   return u;
 }
-// gelegentliches Aufräumen abgelaufener Sessions
+// gelegentliches Aufräumen abgelaufener Sessions und Login-Zähler
 setInterval(() => {
   const now = Date.now();
   for (const [t, s] of sessions) if (s.expires < now) sessions.delete(t);
+  limiter.prune(now);
 }, 60 * 60 * 1000).unref?.();
 
 /* ================================================================== */
@@ -348,7 +350,13 @@ function mayPerform(role, type) {
 /*  HTTP / REST                                                       */
 /* ================================================================== */
 const app = express();
-app.set("trust proxy", 1); // hinter dem Webhosting-Proxy: echte Client-IP aus X-Forwarded-For
+/* Nur hinter einem Proxy darf X-Forwarded-For geglaubt werden. Steht der
+   Server direkt im Netz, kann jeder den Header frei setzen - dann zählt
+   das Login-Limit pro erfundenem Wert und greift nie. Voreinstellung
+   deshalb AUS; auf dem Webhosting TRUST_PROXY=1 setzen (siehe README).
+   Achtung: davon hängt auch req.secure und damit der HSTS-Header ab. */
+const TRUST_PROXY = /^(1|true|yes|on)$/i.test(String(process.env.TRUST_PROXY || ""));
+if (TRUST_PROXY) app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 
 // Sicherheits-Header (HSTS wird hier gesetzt, sobald über HTTPS ausgeliefert)
@@ -362,21 +370,10 @@ app.use((req, res, next) => {
   next();
 });
 
-// Brute-Force-Schutz für /api/login (pro IP)
-const LOGIN_MAX = 8, LOGIN_WINDOW = 15 * 60 * 1000, LOGIN_LOCK = 15 * 60 * 1000;
-const loginFails = new Map(); // ip -> { count, first, lockedUntil }
-const loginBlockedSec = (ip) => {
-  const e = loginFails.get(ip);
-  return (e && e.lockedUntil > Date.now()) ? Math.ceil((e.lockedUntil - Date.now()) / 1000) : 0;
-};
-const noteLoginFail = (ip) => {
-  const now = Date.now();
-  let e = loginFails.get(ip);
-  if (!e || now - e.first > LOGIN_WINDOW) e = { count: 0, first: now, lockedUntil: 0 };
-  e.count++;
-  if (e.count >= LOGIN_MAX) e.lockedUntil = now + LOGIN_LOCK;
-  loginFails.set(ip, e);
-};
+// Brute-Force-Schutz für /api/login (pro IP) – Logik in server/loginLimiter.js
+const limiter = createLoginLimiter();
+const loginBlockedSec = (ip) => limiter.blockedSec(ip);
+const noteLoginFail = (ip) => limiter.noteFail(ip);
 
 // Auth-Middleware: erwartet "Authorization: Bearer <token>"
 function auth(req, res, next) {
@@ -418,7 +415,7 @@ app.post("/api/login", (req, res) => {
     audit("login_fail", { user: String(username || "").slice(0, 40), ip });
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
   }
-  loginFails.delete(ip);
+  limiter.noteOk(ip);
   const token = createSession(u.id);
   audit("login", { user: u.username, role: u.role, ip });
   res.json({ token, role: u.role, username: u.username, userId: u.id, mustChange: !!u.mustChangePassword });
@@ -655,5 +652,10 @@ process.on("unhandledRejection", (e) => {
 server.listen(PORT, () => {
   console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
   console.log(`  Lokal:       http://localhost:${PORT}`);
-  console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README\n`);
+  console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README`);
+  console.log(TRUST_PROXY
+    ? `  trust proxy: AN – Client-IP aus X-Forwarded-For, HSTS über X-Forwarded-Proto`
+    : `  trust proxy: AUS – X-Forwarded-For wird ignoriert, kein HSTS ohne echtes HTTPS`);
+  if (!TRUST_PROXY) console.log(`               Hinter einem Proxy (Webhosting) TRUST_PROXY=1 setzen.`);
+  console.log("");
 });
