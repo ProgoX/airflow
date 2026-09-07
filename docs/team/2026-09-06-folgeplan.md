@@ -204,6 +204,14 @@ auf den heutigen Tag. AP10 macht die Grenze in der Fehlermeldung sichtbar; der H
 
 **`role`-Prop von `DetailModal` wird nicht verwendet.** Vorbestehend, trivial.
 
+**Die Kopfzeile läuft bei rund 768 px Breite horizontal über.** Gemessen: bei einem 768-px-Viewport ist
+`document.documentElement.scrollWidth` 867, Verursacher ist `.rb-actions` (Ansichtsumschalter, Uhr,
+Verbindungsanzeige, Rollen-Chip und sechs Symbolbuttons) mit 835 px. Die Media Query, die den Kopf
+umbricht, greift erst bei `max-width: 760px` — dazwischen liegt ein Bereich, in dem sich die Leiste
+weder umbricht noch passt. Betrifft Tablets im Hochformat. Vorbestehend, unabhängig von den hier
+behobenen Befunden; gegengeprüft, indem derselbe Viewport mit und ohne die spätere Versionsanzeige
+gemessen wurde (ohne sie war der Überlauf mit 867 px sogar größer).
+
 **Keine Sperre gegen gleichzeitige Migrationen.** Zwei Serverprozesse, die gleichzeitig starten, können
 beide migrieren. Das Ergebnis ist wegen der Determinismus-Eigenschaft identisch, und der `.tmp`-Name ist
 seit der AP6-Nacharbeit prozesseindeutig — eine echte Lock-Logik gibt es aber nicht.

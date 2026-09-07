@@ -248,16 +248,42 @@ function blockRanges(ac, nowMs) {
 const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
 
-function nextSlotMs(ac, nowMs) {
-  if (ac.status === "aus") return null;
+/* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
+   (backlogStarts) und wann der nächste ganz freie Slot beginnt (next).
+   nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
+function slotTimes(ac, nowMs) {
+  if (ac.status === "aus") return { backlogStarts: [], next: null };
   const cycle = (ac.cycleMin || 40) * 60000;
   const blocks = blockRanges(ac, nowMs);
   const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
   let t = nowMs;
   if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
-  for (let i = 0; i < ac.backlog.length; i++) { t = clear(t); t += cycle; }
-  return clear(t);
+  const backlogStarts = [];
+  for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
+  return { backlogStarts, next: clear(t) };
 }
+const nextSlotMs = (ac, nowMs) => slotTimes(ac, nowMs).next;
+
+/* Wann wäre der nächste Platz für eine Gruppe dieser Größe verfügbar?
+   Zwei Wege zählen: ein eigener freier Slot, und das Dazubuchen zu einer
+   wartenden Gruppe, die noch genug Plätze frei hat (im Briefing oder in
+   der Luft kann nicht mehr aufgefüllt werden – siehe BookingModal).
+   Maßstab sind die Sitzplätze; ob die Beladung passt, entscheidet die
+   W&B-Prüfung beim Buchen. null = kein Flieger mit so vielen Sitzen. */
+function nextFreeForSize(fleet, n, nowMs) {
+  let best = null;
+  const nimm = (t) => { if (t != null && (best == null || t < best)) best = t; };
+  for (const ac of fleet) {
+    if (ac.status === "aus") continue;
+    const cap = capOf(ac);
+    if (cap < n) continue;
+    const { backlogStarts, next } = slotTimes(ac, nowMs);
+    (ac.backlog || []).forEach((g, i) => { if (cap - (g.guests || 0) >= n) nimm(backlogStarts[i]); });
+    nimm(next);
+  }
+  return best;
+}
+const slotLabel = (t, nowMs) => (t == null ? "–" : t - nowMs < 60000 ? "jetzt" : fmtHM(t));
 
 /* ---- API helper ---- */
 const apiToken = () => sessionStorage.getItem("rb_token") || "";
@@ -676,6 +702,9 @@ export default function RundflugBoard() {
   const totFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
   const overdueCount = fleet.filter((a) => overdueMin(a) != null).length;
   const totGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
+  // Gruppengrößen richten sich nach dem größten Flieger der Flotte, nicht fest 1-3.
+  const nowSlots = Date.now();
+  const slotSizes = Array.from({ length: Math.min(Math.max(0, ...fleet.map(capOf)), 6) }, (_, i) => i + 1);
 
   return (
     <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
@@ -702,6 +731,18 @@ export default function RundflugBoard() {
             <span className="rb-counter-sep">·</span>
             <span><b>{totGuests}</b> Gäste</span>
           </div>
+          {slotSizes.length > 0 && (
+            <div className="rb-slotfree" title="Wann der nächste Platz für eine Gruppe dieser Größe verfügbar wäre – als eigener Slot oder durch Dazubuchen zu einer wartenden Gruppe. Maßstab sind die Sitzplätze; ob die Beladung passt, entscheidet die W&B-Prüfung beim Buchen.">
+              <Clock size={14} />
+              <span className="rb-slotfree-h">Nächster Platz</span>
+              {slotSizes.map((n, i) => (
+                <React.Fragment key={n}>
+                  {i > 0 && <span className="rb-counter-sep">·</span>}
+                  <span className="rb-slotfree-e"><b>{n}</b> Pers. <em>{slotLabel(nextFreeForSize(fleet, n, nowSlots), nowSlots)}</em></span>
+                </React.Fragment>
+              ))}
+            </div>
+          )}
           {overdueCount > 0 && (
             <div className="rb-overdue-pill" title="Flüge länger als geplante Dauer in der Luft"><AlertTriangle size={14} /> {overdueCount} überfällig</div>
           )}
@@ -1870,6 +1911,11 @@ const CSS = `
 .rb-counter{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:'JetBrains Mono';white-space:nowrap;}
 .rb-counter b{color:var(--txt);font-weight:800;}
 .rb-counter-sep{opacity:.4;}
+.rb-slotfree{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:'JetBrains Mono';}
+.rb-slotfree-h{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;opacity:.7;}
+.rb-slotfree-e{white-space:nowrap;}
+.rb-slotfree b{color:var(--txt);font-weight:800;}
+.rb-slotfree em{color:var(--txt);font-style:normal;font-weight:700;}
 .rb-viewtoggle{display:inline-flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;}
 .rb-viewtoggle button{display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;color:var(--txt2);font-size:12.5px;font-weight:700;padding:7px 12px;border-radius:7px;cursor:pointer;}
 .rb-viewtoggle button.on{background:var(--accent,#22D3EE);color:#04212a;}
