@@ -3,6 +3,7 @@ import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, Aler
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num } from "./boardLogic.js";
+import { toCsv } from "./csv.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -1640,16 +1641,14 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
   const fileRef = useRef(null);
   const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
   const exportStats = () => {
-    const esc = (v) => { const x = String(v ?? ""); return /[";\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
     const rows = [["Kennzeichen", "Typ", "Plätze", "Flüge", "Gäste gesamt", "davon Kinder", "davon Erwachsene"]];
     fleet.forEach((a) => { const gg = a.guestsFlown || 0, kk = a.childrenFlown || 0; rows.push([a.reg, a.type, capOf(a), a.flights || 0, gg, kk, gg - kk]); });
     const tg = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0), tk = fleet.reduce((n, a) => n + (a.childrenFlown || 0), 0);
     rows.push(["Gesamt", "", "", fleet.reduce((n, a) => n + (a.flights || 0), 0), tg, tk, tg - tk]);
-    const csv = "\ufeff" + rows.map((r) => r.map(esc).join(";")).join("\r\n");
+    const csv = "\ufeff" + toCsv(rows);
     downloadFile(`statistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
   };
   const exportDetailStats = () => {
-    const esc = (v) => { const x = String(v ?? ""); return /[";\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
     const pad = (n) => String(n).padStart(2, "0");
     const hm = (ts) => { if (!ts) return ""; const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
     const ds = (ts) => { if (!ts) return ""; const d = new Date(ts); return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`; };
@@ -1677,7 +1676,6 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
       if (!A) { avgRows.push([ac.reg, ac.type, 0, "", "", "", ""]); return; }
       avgRows.push([A.reg, A.type, A.n, avg(A.w, A.cw), avg(A.b, A.cb), avg(A.f, A.cf), avg(A.t, A.ct)]);
     });
-    const toCsv = (rs) => rs.map((r) => r.map(esc).join(";")).join("\r\n");
     const csv = "\ufeff" + "Flüge im Detail\r\n" + toCsv(rows) + "\r\n\r\n" + "Durchschnittszeiten je Flugzeug\r\n" + toCsv(avgRows);
     downloadFile(`detailstatistik-${todayStr()}.csv`, csv, "text/csv;charset=utf-8");
   };
