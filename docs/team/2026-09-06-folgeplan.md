@@ -98,11 +98,23 @@ Bestanden:
 Genau ein Konsolenfehler: ein `403` während des erzwungenen Passwortwechsels — das ist die Sperre, die
 greifen soll.
 
-**Weiterhin ungeprüft:** Live-Sync unter echter Gleichzeitigkeit (zwei Browser), der
-Beladeplan-Druck über `printLoadSheet` (Auto-Druck war für den Test abgeschaltet, weil ein
-Druckdialog die Automatisierung blockiert), die Migration gegen eine **echte** produktive
-`users.json`, Fokuserhalt über den Sekundentakt, das Verhalten auf einem Tablet-Viewport, die
-Zahnrad-Sichtbarkeit für `kasse`/`groundcrew`/`viewer` und die realen CSV-Downloads.
+**Im Produktivbetrieb bestätigt (2026-09-08, durch den Betreiber):**
+
+* **Beladeplan-Druck funktioniert.** Der einzige Kernpfad ohne jede automatisierte Absicherung —
+  `printLoadSheet` öffnet ein eigenes Dokument im iframe, was sich weder per SSR noch mit
+  Browser-Automatisierung sinnvoll prüfen ließ.
+* **Die Benutzer-Migration lief folgenlos.** Gegen die echte `users.json` gab es nichts umzubenennen
+  und nichts zu reparieren — der Bestand war bereits sauber. Der Fall, vor dem am meisten zu
+  respektieren war, ist damit ohne Zutun vorbeigegangen. Für Installationen mit gewachsenem
+  Benutzerbestand gilt die Warnung unverändert.
+
+**Weiterhin ungeprüft:** Live-Sync unter echter Gleichzeitigkeit (zwei Geräte), Fokuserhalt über den
+Sekundentakt, das Verhalten auf einem Tablet-Viewport, die Zahnrad-Sichtbarkeit für
+`kasse`/`groundcrew`/`viewer` und die realen CSV-Downloads.
+
+Der Live-Sync ist davon der einzige, der den Betrieb treffen kann: Das Board lebt davon, dass mehrere
+Tablets denselben Stand sehen. Er lässt sich nebenbei erledigen — zwei Geräte öffnen, auf einem eine
+Buchung anlegen, auf dem anderen zusehen, ob sie erscheint.
 
 ### Gering
 
