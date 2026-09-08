@@ -525,10 +525,28 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---- gebautes Frontend ausliefern ---- */
+/* ---- gebautes Frontend ausliefern ----
+   Die Dateien unter assets/ tragen den Build-Hash im Namen und ändern sich
+   nie – die dürfen dauerhaft im Browser bleiben. index.html darf das gerade
+   nicht: sie verweist auf genau diese Namen, und nach einem Build zeigt eine
+   alte Kopie ins Leere. Der Browser lädt dann eine Seite ohne Skript, und man
+   sieht nur den dunklen Hintergrund aus der index.html – ohne Fehlermeldung,
+   ohne Hinweis. Genau das ist am 08.09. passiert. Mit no-cache fragt der
+   Browser jedes Mal kurz nach und holt sich die neue Fassung von selbst;
+   Strg+F5 nach einem Update ist damit nicht mehr nötig. */
+const CACHE_EWIG = "public, max-age=31536000, immutable";
 if (fs.existsSync(DIST)) {
-  app.use(express.static(DIST));
-  app.get("*", (_req, res) => res.sendFile(path.join(DIST, "index.html")));
+  app.use(express.static(DIST, {
+    setHeaders: (res, filePath) => {
+      const name = path.basename(filePath);
+      if (name === "index.html") res.setHeader("Cache-Control", "no-cache");
+      else if (filePath.includes(`${path.sep}assets${path.sep}`)) res.setHeader("Cache-Control", CACHE_EWIG);
+    },
+  }));
+  app.get("*", (_req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(path.join(DIST, "index.html"));
+  });
 } else {
   app.get("*", (_req, res) =>
     res.status(503).send("Frontend noch nicht gebaut. Bitte zuerst: npm run build"));
@@ -636,11 +654,28 @@ wss.on("connection", (ws) => {
   });
 });
 
-/* Letzte Reißleine. Am Veranstaltungstag ist ein Board, das weiterläuft und
-   den Fehler protokolliert, besser als ein beendeter Prozess - der nimmt
-   allen Tablets gleichzeitig die Arbeitsgrundlage. Die Ursache steht im
-   Log und im Audit; wer sie sucht, findet sie dort. */
+/* Fehler beim Starten sind etwas anderes als Fehler im Betrieb: kann der
+   Server nicht lauschen (Port belegt, fehlende Rechte), muss er sterben.
+   Sonst hält ihn die Reißleine unten am Leben, konsoleH hält ihn für
+   gestartet, und es antwortet niemand - ein stiller Zombie statt eines
+   ehrlichen Absturzes mit Neustart. */
+let imBetrieb = false;
+server.on("error", (e) => {
+  console.error(`\n  ⛔  Server konnte nicht starten: ${e.message}\n`);
+  audit("server_start_error", { error: String(e.message || e) });
+  process.exit(1);
+});
+
+/* Letzte Reißleine für den laufenden Betrieb. Am Veranstaltungstag ist ein
+   Board, das weiterläuft und den Fehler protokolliert, besser als ein
+   beendeter Prozess - der nimmt allen Tablets gleichzeitig die
+   Arbeitsgrundlage. Die Ursache steht im Log und im Audit. */
 process.on("uncaughtException", (e) => {
+  if (!imBetrieb) {
+    console.error(`\n  ⛔  Start fehlgeschlagen:\n${e && e.stack ? e.stack : e}\n`);
+    audit("server_start_error", { error: String((e && e.message) || e) });
+    process.exit(1);
+  }
   console.error(`\n  ⛔  Unerwarteter Fehler, Server läuft weiter:\n${e && e.stack ? e.stack : e}\n`);
   audit("server_error", { error: String((e && e.message) || e) });
 });
@@ -650,6 +685,7 @@ process.on("unhandledRejection", (e) => {
 });
 
 server.listen(PORT, () => {
+  imBetrieb = true;
   console.log(`\n  Rundflug-Board läuft auf Port ${PORT}.`);
   console.log(`  Lokal:       http://localhost:${PORT}`);
   console.log(`  Öffentlich:  über Domain/Reverse-Proxy (HTTPS) – siehe README`);

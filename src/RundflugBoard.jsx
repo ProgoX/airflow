@@ -545,7 +545,7 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
 /* ================================================================== */
 /*  Main Board                                                        */
 /* ================================================================== */
-export default function RundflugBoard() {
+function Board() {
   const [fleet, setFleet] = useState(null);
   const [cfg, setCfg] = useState(DEFAULT_CONFIG);
   const [view, setView] = useState("board"); // "board" | "bookings"
@@ -1929,6 +1929,51 @@ function Unit({ v, set, disabled }) {
 /* ================================================================== */
 /*  Modal Shell                                                       */
 /* ================================================================== */
+/* ================================================================== */
+/*  Error Boundary                                                    */
+/* ================================================================== */
+/* Ohne diese Grenze reißt ein Fehler beim Rendern die ganze Oberfläche mit:
+   React hängt den Baum aus, übrig bleibt der dunkle Hintergrund aus der
+   index.html - ohne Meldung, ohne Hinweis, ununterscheidbar von "Server weg".
+   Am Stand ist das der Unterschied zwischen "das Board hat ein Problem" und
+   "das Board ist weg". */
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) { console.error("Fehler in der Oberfläche:", error, info); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="rb-root rb-login-bg">
+        <style>{CSS}</style>
+        <div className="rb-login-card" style={{ textAlign: "center" }}>
+          <AlertTriangle size={34} style={{ color: RED }} />
+          <h2 style={{ fontFamily: "var(--font-head)", fontSize: 20, margin: "12px 0 6px", textTransform: "uppercase", letterSpacing: ".04em" }}>
+            Die Oberfläche konnte nicht dargestellt werden
+          </h2>
+          <p style={{ color: "var(--txt2)", fontSize: 13, margin: "0 0 6px" }}>
+            Der Board-Stand auf dem Server ist davon nicht betroffen – es ist ein Anzeigefehler.
+            Neu laden hilft meistens.
+          </p>
+          <p style={{ color: "var(--txt3)", fontSize: 12, margin: "0 0 16px" }}>
+            Hilft es nicht: diese Meldung notieren und die Seite mit Strg+F5 laden.
+          </p>
+          <button className="rb-go" style={{ width: "100%", justifyContent: "center" }} onClick={() => location.reload()}>
+            <RotateCcw size={16} /> Neu laden
+          </button>
+          <pre style={{ marginTop: 14, textAlign: "left", fontSize: 11, color: "var(--txt3)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            {String((this.state.error && this.state.error.message) || this.state.error)}
+          </pre>
+        </div>
+      </div>
+    );
+  }
+}
+
+export default function RundflugBoard() {
+  return <ErrorBoundary><Board /></ErrorBoundary>;
+}
+
 function Modal({ title, children, onClose, wide, accent }) {
   useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   return (
