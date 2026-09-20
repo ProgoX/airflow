@@ -1795,7 +1795,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
           </div>
           <p className="rb-hint" style={{ marginTop: 0 }}>Folgendes wird unwiderruflich gelöscht:</p>
           <ul className="rb-reset-list">
-            <li><b>{fleet.length}</b> Flieger werden entfernt – es bleiben nur die <b>Standardflieger D-KEWW &amp; D-EICC</b> (mit Beispiel-W&amp;B).</li>
+            <li><b>{fleet.length}</b> Flieger werden entfernt – es bleibt nur die <b>Standardflotte</b> (D-KEWW, D-EICC, D-EULL, D-EUMM, F-HGBK).</li>
             <li><b>{totalBookings}</b> {totalBookings === 1 ? "Buchung" : "Buchungen"} (aktive Flüge &amp; Backlog).</li>
             <li>Die <b>gesamte Statistik</b>: {totalFlights} {totalFlights === 1 ? "Flug" : "Flüge"} und {totalGuests} {totalGuests === 1 ? "Gast" : "Gäste"} werden auf 0 gesetzt.</li>
           </ul>

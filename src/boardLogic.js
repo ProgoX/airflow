@@ -8,14 +8,17 @@
 export const uid = () => Math.random().toString(36).slice(2, 9);
 export const seat = (name, arm) => ({ id: uid(), name, arm });
 
-/* ---- Beispiel-Flotte (W&B-Werte ersetzen mit POH / Wägebericht!) ---- */
+/* ---- Standardflotte Akaflieg Freiburg (W&B laut Wägebericht/POH) ---- */
 export const DEFAULT_FLEET = [
-  { reg: "D-KEWW", type: "Motorsegler (TMG)", wb: { mtow: 770, emptyW: 560, emptyArm: 0.30, pilotW: 85, pilotArm: 0.20, fuelW: 30, fuelArm: 0.10, seats: [seat("Gast (re)", 0.20)], cgFwd: 0.05, cgAft: 0.40, unit: "m" } },
-  { reg: "D-EICC", type: "Flugzeug (Beispiel – W&B anpassen)", wb: { mtow: 1043, emptyW: 680, emptyArm: 1.00, pilotW: 85, pilotArm: 0.94, fuelW: 45, fuelArm: 1.17, seats: [seat("Vorne re", 0.94), seat("Hinten li", 1.85), seat("Hinten re", 1.85)], cgFwd: 0.89, cgAft: 1.20, unit: "m" } },
+  { reg: "D-KEWW", type: "Motorsegler (TMG)", wb: { mtow: 650, emptyW: 458.7, emptyArm: 2.25, pilotW: 75, pilotArm: 1.88, fuelW: 20, fuelArm: 2.85, seats: [seat("Gast (re)", 1.88)], cgFwd: 2.143, cgAft: 2.334, unit: "m" } },
+  { reg: "D-EICC", type: "Robin DR 300", wb: { mtow: 1000, emptyW: 600.6, emptyArm: 0.391, pilotW: 80, pilotArm: 0.41, fuelW: 45, fuelArm: 1.12, seats: [seat("Vorne re", 0.41), seat("Hinten li", 1.19), seat("Hinten re", 1.19)], cgFwd: 0.376, cgAft: 0.564, unit: "m" } },
+  { reg: "D-EULL", type: "Diamond DA20-A1", wb: { mtow: 730, emptyW: 523.6, emptyArm: 0.317, pilotW: 95, pilotArm: 0.143, fuelW: 55, fuelArm: 0.824, seats: [seat("Vorne re", 0.143)], cgFwd: 0.25, cgAft: 0.39, unit: "m" } },
+  { reg: "D-EUMM", type: "Diamond DA20-A1", wb: { mtow: 730, emptyW: 523.4, emptyArm: 0.317, pilotW: 95, pilotArm: 0.143, fuelW: 45, fuelArm: 0.824, seats: [seat("Vorne re", 0.143)], cgFwd: 0.25, cgAft: 0.39, unit: "m" } },
+  { reg: "F-HGBK", type: "Velis", wb: { mtow: 600, emptyW: 428, emptyArm: 0.27, pilotW: 95, pilotArm: 0.37, fuelW: 0, fuelArm: 0, seats: [seat("Vorne re", 0.37)], cgFwd: 0.269, cgAft: 0.336, unit: "m" } },
 ];
 
 export const seedFleet = () =>
-  DEFAULT_FLEET.map((f) => ({ id: uid(), example: true, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], ...f }));
+  DEFAULT_FLEET.map((f) => ({ id: uid(), example: false, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], ...f }));
 
 /* ------------------------------------------------------------------ *
  *  Anzeige-Konfiguration (Titel, Untertitel, Copyright) – geteilt    *
