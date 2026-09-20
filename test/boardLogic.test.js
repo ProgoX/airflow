@@ -22,7 +22,7 @@ import {
  *  Grundlagen
  * ------------------------------------------------------------------ */
 describe("Grundlagen", () => {
-  test("seedFleet() liefert die Beispielflotte mit Betriebsfeldern", () => {
+  test("seedFleet() liefert die Standardflotte mit Betriebsfeldern", () => {
     const fleet = seedFleet();
     assert.equal(fleet.length, DEFAULT_FLEET.length);
     for (const ac of fleet) {
@@ -36,7 +36,7 @@ describe("Grundlagen", () => {
       assert.equal(ac.flights, 0);
       assert.equal(ac.guestsFlown, 0);
       assert.equal(ac.childrenFlown, 0);
-      assert.equal(ac.example, true);
+      assert.equal(ac.example, false);
     }
     assert.equal(fleet[0].reg, "D-KEWW");
   });
@@ -644,14 +644,15 @@ describe("importFleet", () => {
  *  reset
  * ------------------------------------------------------------------ */
 describe("reset", () => {
-  test("ersetzt die Flotte durch die frische Beispielflotte", () => {
+  test("ersetzt die Flotte durch die frische Standardflotte", () => {
     const fleet = flyingFleet();
     const out = applyPure(fleet, { type: "reset" });
-    assert.equal(DEFAULT_FLEET.length, 2, "die Beispielflotte hat zwei Flieger");
+    assert.equal(DEFAULT_FLEET.length, 5, "die Standardflotte hat fünf Flieger");
     assert.equal(out.length, DEFAULT_FLEET.length);
-    assert.deepStrictEqual(out.map((ac) => ac.reg), ["D-KEWW", "D-EICC"]);
+    assert.deepStrictEqual(out.map((ac) => ac.reg),
+      ["D-KEWW", "D-EICC", "D-EULL", "D-EUMM", "F-HGBK"]);
     for (const ac of out) {
-      assert.equal(ac.example, true, `${ac.reg} ist als Beispiel markiert`);
+      assert.equal(ac.example, false, `${ac.reg} ist kein Beispielflieger`);
       assert.equal(ac.status, "frei");
       assert.equal(ac.active, null);
       assert.deepStrictEqual(ac.backlog, []);
