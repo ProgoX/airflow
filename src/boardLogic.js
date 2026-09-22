@@ -87,6 +87,51 @@ export function pickEditableAircraft(d) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Feste Last (Leermasse + Pilot + Kraftstoff) – geteilt mit dem
+ *  Client, damit Buchung, manuelle Sitzverteilung und Server exakt
+ *  gleich rechnen. pilotW überschreibt den Pilotenwert aus dem W&B.
+ * ------------------------------------------------------------------ */
+export function fixedLoad(wb, pilotW) {
+  const pw = (pilotW != null && pilotW !== "" && !isNaN(Number(pilotW))) ? num(pilotW) : num(wb.pilotW);
+  const w = num(wb.emptyW) + pw + num(wb.fuelW);
+  const m = num(wb.emptyW) * num(wb.emptyArm) + pw * num(wb.pilotArm) + num(wb.fuelW) * num(wb.fuelArm);
+  return { w, m };
+}
+
+/* ------------------------------------------------------------------ *
+ *  seatingFor(wb, weights, seatIdx, pilotW) -> Ergebnis oder null (pure)
+ *  Rechnet eine VORGEGEBENE Sitzverteilung durch: Gast k sitzt auf
+ *  wb.seats[seatIdx[k]]. Anders als die automatische Verteilung wird
+ *  hier nichts abgelehnt, nur weil der Schwerpunkt oder die Masse
+ *  außerhalb der Grenzen liegt – das ist genau der Zweck der manuellen
+ *  Umsetzung durch den Dispatch. inLimits/overweight sagen, ob es passt.
+ *  null nur bei formal unmöglicher Vorgabe (falsche Länge, doppelter
+ *  oder nicht existierender Sitz, Nenner 0).
+ * ------------------------------------------------------------------ */
+export function seatingFor(wb, weights, seatIdx, pilotW) {
+  if (!wb || !Array.isArray(wb.seats) || !Array.isArray(weights) || !Array.isArray(seatIdx)) return null;
+  if (seatIdx.length !== weights.length || weights.length === 0) return null;
+  const seats = wb.seats;
+  const seen = new Set();
+  for (const si of seatIdx) {
+    if (!Number.isInteger(si) || si < 0 || si >= seats.length || seen.has(si)) return null;
+    seen.add(si);
+  }
+  const base = fixedLoad(wb, pilotW);
+  let totalW = base.w, m = base.m;
+  seatIdx.forEach((si, k) => { const w = num(weights[k]); totalW += w; m += num(seats[si].arm) * w; });
+  if (!(totalW > 0)) return null;
+  const cg = m / totalW;
+  const fwd = num(wb.cgFwd), aft = num(wb.cgAft);
+  const cgOk = cg >= fwd && cg <= aft;
+  const overweight = totalW > num(wb.mtow);
+  return {
+    totalW, cg, cgOk, overweight, inLimits: cgOk && !overweight,
+    seating: seatIdx.map((si, k) => ({ seat: seats[si].name, seatIdx: si, weight: num(weights[k]) })),
+  };
+}
+
+/* ------------------------------------------------------------------ *
  *  applyAction(fleet, action) -> neue Flotte (pure)
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
  *  ausgeführt. Aktionen enthalten ts/ids, damit beide gleich rechnen.
@@ -214,6 +259,31 @@ export function applyAction(fleet, a) {
         return r;
       });
     }
+    /* ---- Sitzverteilung manuell umsetzen (nur Dispatch) ---- */
+    case "setSeating":
+      // a: { acId, where: 'active'|'backlog', groupId?, seatIdx: [..], manual, ts, by }
+      // Der Reducer rechnet CG und Masse selbst aus dem W&B des Fliegers –
+      // der Client schickt nur die Zuordnung Gast → Sitz. Außerhalb der
+      // Grenzen wird bewusst NICHT abgelehnt; die Abweichung wird an der
+      // Gruppe vermerkt (seatingManual) und überall sichtbar gemacht.
+      return map(a.acId, (ac) => {
+        const setze = (g) => {
+          if (!g) return g;
+          const weights = Array.isArray(g.passengers) ? g.passengers.map((p) => p && p.weight) : (g.weights || []);
+          const r = seatingFor(ac.wb, weights, a.seatIdx, g.pilotW);
+          if (!r) return g;
+          const out = { ...g, seating: r.seating, cg: r.cg, totalKg: Math.round(r.totalW) };
+          if (a.manual) out.seatingManual = { by: a.by || "", ts: a.ts || null, inLimits: r.inLimits, cgOk: r.cgOk, overweight: r.overweight };
+          else delete out.seatingManual;
+          return out;
+        };
+        if (a.where === "active") {
+          // Im Flug ist die Beladung Geschichte – nichts mehr umsetzen.
+          if (!ac.active || ac.status === "luft") return ac;
+          return { ...ac, active: setze(ac.active) };
+        }
+        return { ...ac, backlog: (ac.backlog || []).map((g) => (g && g.id === a.groupId ? setze(g) : g)) };
+      });
     default:
       return fleet;
   }

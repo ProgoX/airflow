@@ -34,6 +34,14 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   mit Hebelarmen, CG-Grenzen). Die Buchung zeigt automatisch nur die Flieger,
   die bei den eingegebenen Gästegewichten masse- **und** schwerpunktmäßig
   passen, inkl. vorgeschlagener Sitzverteilung.
+* **Sitzverteilung manuell ändern** (nur Dispatch/Admin): im Detail-Dialog
+  über „Sitze" – für Gruppen im Backlog und im Briefing, nicht mehr in der
+  Luft. Das geht ausdrücklich **auch gegen W&B**: dann ist eine bewusste
+  Bestätigung nötig, die Gruppe und die Kachel werden rot markiert (der
+  Beladeplan bleibt ohne Vermerk), und der Server protokolliert Benutzer,
+  Zuordnung und CG im Audit-Log. „Automatisch" stellt den Vorschlag wieder
+  her. Wer Gäste dazubucht, entfernt oder die Gruppe verschiebt, bekommt
+  wieder die automatische Verteilung.
 * **Buchung** mit Pflichtfeldern: Ticketnummer, Name, Gewicht und Kind-Flag
   **je Gast**, dazu ein optionaler Kommentar. Dazubuchen zu bestehenden
   Gruppen ist nur im **Backlog** möglich – Flieger im Briefing oder in der
@@ -72,7 +80,7 @@ Dasselbe gilt für jeden neu angelegten Benutzer.
 | Rolle          | Darf |
 | -------------- | ---- |
 | **admin**      | alles, inkl. Flotte/W&B bearbeiten, Benutzerverwaltung, Zurücksetzen, Anwesenheitsliste |
-| **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sperrzeiten, Anzeige-Texte |
+| **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
 | **groundcrew** | Flugstatus (Briefing → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
 | **kasse**      | buchen und Passagiere bearbeiten – **kein** Flugstatus |
 | **viewer**     | nur zusehen |

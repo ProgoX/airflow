@@ -328,6 +328,7 @@ const ACTION_RIGHTS = {
   toggleAus:       ["dispatch", "groundcrew"],
   // Nur Dispatch
   moveGroup:       ["dispatch"],
+  setSeating:      ["dispatch"],   // Sitzverteilung manuell, auch gegen W&B
   addBlock:        ["dispatch"],
   removeBlock:     ["dispatch"],
   // Anzeige-Texte
@@ -640,6 +641,8 @@ wss.on("connection", (ws) => {
 
     /* applyAction lief hier ohne Netz: ein TypeError aus dem Reducer hat den
        ganzen Prozess beendet und damit das Board für alle Tablets. */
+    // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
+    if (m.type === "setSeating") m.by = u.username;
     try {
       if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
       else state.fleet = applyAction(state.fleet, m);
@@ -650,7 +653,15 @@ wss.on("connection", (ws) => {
     }
     persist();
     broadcast();
-    audit("action", { user: u.username, role: u.role, type: m.type, acId: m.acId });
+    let extra = {};
+    if (m.type === "setSeating") {
+      // Nachvollziehbarkeit: im Audit steht, ob bewusst gegen W&B verteilt wurde.
+      const ac = (state.fleet || []).find((x) => x && x.id === m.acId);
+      const g = ac && (m.where === "active" ? ac.active : (ac.backlog || []).find((x) => x && x.id === m.groupId));
+      extra = { groupId: m.groupId, where: m.where, seatIdx: m.seatIdx, manual: !!m.manual,
+        cg: g && g.cg, inLimits: g && g.seatingManual ? g.seatingManual.inLimits : true };
+    }
+    audit("action", { user: u.username, role: u.role, type: m.type, acId: m.acId, ...extra });
   });
 });
 
