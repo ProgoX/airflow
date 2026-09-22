@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor } from "./boardLogic.js";
 import { toCsv } from "./csv.js";
 
 /* ================================================================== *
@@ -196,12 +196,7 @@ function wbComplete(wb) {
     wb.seats.every((s) => s.arm !== "" && s.arm != null && !isNaN(Number(s.arm))) &&
     num(wb.cgFwd) < num(wb.cgAft);
 }
-function fixedLoad(wb, pilotW) {
-  const pw = (pilotW != null && pilotW !== "" && !isNaN(Number(pilotW))) ? num(pilotW) : num(wb.pilotW);
-  const w = num(wb.emptyW) + pw + num(wb.fuelW);
-  const m = num(wb.emptyW) * num(wb.emptyArm) + pw * num(wb.pilotArm) + num(wb.fuelW) * num(wb.fuelArm);
-  return { w, m };
-}
+/* fixedLoad kommt aus boardLogic.js – dieselbe Rechnung wie im Reducer. */
 const usefulForGuests = (wb) => num(wb.mtow) - fixedLoad(wb).w;
 
 /* returns {state:'ok'|'cap'|'weight'|'cg'|'incomplete', totalW, cg, seating, marginFwd, marginAft} */
@@ -222,11 +217,11 @@ function evaluateWB(wb, weights, pilotW) {
     if (cg >= fwd && cg <= aft) {
       const d = Math.abs(cg - center);
       if (!best || d < best.d)
-        best = { cg, d, seating: perm.map((si, k) => ({ seat: wb.seats[si].name, weight: weights[k] })) };
+        best = { cg, d, seatIdx: perm, seating: perm.map((si, k) => ({ seat: wb.seats[si].name, seatIdx: si, weight: weights[k] })) };
     }
   }
   if (!best) return { state: "cg", totalW };
-  return { state: "ok", totalW, cg: best.cg, seating: best.seating, marginFwd: best.cg - fwd, marginAft: aft - best.cg };
+  return { state: "ok", totalW, cg: best.cg, seatIdx: best.seatIdx, seating: best.seating, marginFwd: best.cg - fwd, marginAft: aft - best.cg };
 }
 const capOf = (ac) => (ac.wb?.seats?.length || 0);
 
@@ -687,6 +682,8 @@ function Board() {
   const doRemovePassenger = (acId, where, groupId, updatedGroup) =>
     dispatch({ type: "removePassenger", acId, where, groupId, group: updatedGroup });
   const doMoveGroup = (params) => dispatch({ type: "moveGroup", ...params, ts: Date.now() });
+  const doSetSeating = (acId, where, groupId, seatIdx, manual) =>
+    dispatch({ type: "setSeating", acId, where, groupId, seatIdx, manual, ts: Date.now(), by: username || "" });
 
   const logout = async () => {
     try { await apiFetch("/api/logout", { method: "POST" }); } catch (_) {}
@@ -853,7 +850,7 @@ function Board() {
           onPrint={(g) => printForBriefing(detail, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
-          onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} />
+          onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
       {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
@@ -919,9 +916,15 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
                     <div className="rb-bar-fill" style={{ width: Math.min(100, pct) + "%", background: wColor(pct) }} />
                     <span className="rb-bar-label" style={{ color: wColor(pct) }}>{a.totalKg} / {a.mtow} kg</span>
                   </div>
-                  <span className="rb-cgchip" style={{ color: STATUS.frei.color, borderColor: STATUS.frei.color + "55" }}>
-                    <Check size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "ok"}
-                  </span>
+                  {a.seatingManual && a.seatingManual.inLimits === false ? (
+                    <span className="rb-cgchip" title="Sitzverteilung manuell außerhalb der W&B-Grenzen" style={{ color: RED, borderColor: RED + "88" }}>
+                      <AlertTriangle size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "?"} · W&B
+                    </span>
+                  ) : (
+                    <span className="rb-cgchip" style={{ color: STATUS.frei.color, borderColor: STATUS.frei.color + "55" }}>
+                      <Check size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "ok"}
+                    </span>
+                  )}
                 </div>
               )}
             </>
@@ -1078,7 +1081,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
     return { ...g, guests: passengers.length, weights: passengers.map((p) => p.weight), passengers,
       ticket: ticketSummary(passengers),
       comment: comment.trim() || g.comment || "",
-      totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating };
+      totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating, seatingManual: null };
   };
 
   const reason = (st) => ({ cap: "Kapazität", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
@@ -1283,6 +1286,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
       cgAft: num(chosen.ac.wb.cgAft),
       unit: chosen.ac.wb.unit || "m",
       seating: ev.seating,
+      seatingManual: null, // neuer Flieger → automatische Verteilung
     };
     onConfirm({
       fromAcId: fromAc.id, fromWhere, groupId: group.id,
@@ -1369,6 +1373,141 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 }
 
 /* ================================================================== */
+/*  Sitzverteilung manuell (nur Dispatch)                             */
+/*  Die automatische Verteilung sucht die Belegung mit dem CG nahe    */
+/*  der Mitte. Der Dispatch kann sie hier übersteuern – ausdrücklich  */
+/*  auch dann, wenn das Ergebnis außerhalb der W&B-Grenzen liegt.     */
+/*  Dann ist eine bewusste Bestätigung nötig, die Gruppe wird rot     */
+/*  markiert (Beladeplan bewusst ohne Vermerk) und der Server        */
+/*  protokolliert Benutzer und Ergebnis im Audit-Log.                 */
+/* ================================================================== */
+
+/* Aktuelle Sitzindizes einer Gruppe herleiten – auch für Altbestand,
+ * dessen seating-Einträge noch keinen seatIdx tragen (Zuordnung dann
+ * über den Sitznamen, notfalls der nächste freie Sitz). */
+function currentSeatIdx(wb, g) {
+  const seats = (wb && wb.seats) || [];
+  const n = groupWeights(g).length;
+  const seating = Array.isArray(g.seating) ? g.seating : [];
+  const used = new Set();
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const x = seating[k];
+    let si = x && Number.isInteger(x.seatIdx) && x.seatIdx < seats.length && !used.has(x.seatIdx) ? x.seatIdx : -1;
+    if (si < 0 && x) si = seats.findIndex((s, i) => s.name === x.seat && !used.has(i));
+    if (si < 0) si = seats.findIndex((_, i) => !used.has(i));
+    used.add(si);
+    out.push(si);
+  }
+  return out;
+}
+
+function SeatingNote({ g }) {
+  const m = g && g.seatingManual;
+  if (!m) return null;
+  const bad = m.inLimits === false;
+  return (
+    <div className={"rb-seat-note" + (bad ? " bad" : "")}>
+      {bad ? <AlertTriangle size={13} /> : <Armchair size={13} />}
+      {bad ? " Sitzverteilung manuell – außerhalb der W&B-Grenzen" : " Sitzverteilung manuell festgelegt"}
+      {m.by ? ` · ${m.by}` : ""}{m.ts ? ` · ${fmtHM(m.ts)}` : ""}
+    </div>
+  );
+}
+
+function SeatingModal({ ac, group, onClose, onConfirm }) {
+  const wb = ac.wb || {};
+  const seats = wb.seats || [];
+  const pax = groupPassengers(group);
+  const weights = groupWeights(group).map(num);
+  const unit = wb.unit || "m";
+  const fwd = num(wb.cgFwd), aft = num(wb.cgAft);
+  const auto = evaluateWB(wb, weights, group.pilotW);
+  const [idx, setIdx] = useState(() => currentSeatIdx(wb, group));
+  const [ack, setAck] = useState(false);
+
+  const r = seatingFor(wb, weights, idx, group.pilotW);
+  const isAuto = auto.state === "ok" && auto.seatIdx.every((si, k) => si === idx[k]);
+  const unchanged = currentSeatIdx(wb, group).every((si, k) => si === idx[k]) && (!!group.seatingManual === !isAuto);
+
+  // Sitz wählen: ist er schon belegt, tauschen die beiden Gäste die Plätze.
+  const choose = (k, si) => {
+    const next = [...idx];
+    const other = next.indexOf(si);
+    if (other >= 0 && other !== k) next[other] = next[k];
+    next[k] = si;
+    setIdx(next);
+    setAck(false);
+  };
+
+  const outside = r && !r.inLimits;
+  const canSave = !!r && !unchanged && (!outside || ack);
+  const cgColor = !r ? RED : r.cgOk ? STATUS.frei.color : RED;
+
+  return (
+    <Modal onClose={onClose} title={`Sitzverteilung · ${ac.reg}`} accent={outside ? RED : "#22D3EE"}>
+      <div className="rb-form">
+        <p className="rb-hint" style={{ marginTop: 0 }}>
+          {group.label || group.name || "Gruppe"}{group.ticket && <> · #{group.ticket}</>} · {pax.length} {pax.length === 1 ? "Gast" : "Gäste"}.
+          Wählst du einen belegten Sitz, tauschen die beiden Gäste.
+        </p>
+        <div className="rb-seat-assign">
+          {pax.map((p, k) => (
+            <div key={p.id || k} className="rb-seat-assign-row">
+              <span className="rb-pass-name">{p.name || `Gast ${k + 1}`}{p.child ? " · Kind" : ""}</span>
+              <span className="rb-pass-weight">{weights[k]} kg</span>
+              <select value={idx[k]} onChange={(e) => choose(k, Number(e.target.value))}>
+                {seats.map((s, si) => (
+                  <option key={s.id || si} value={si}>{s.name} (Arm {num(s.arm).toFixed(2)} {unit})</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+
+        {r && (
+          <div className="rb-seating" style={outside ? { borderColor: RED + "99", background: "rgba(240,80,110,.08)" } : undefined}>
+            <span className="rb-seating-h">{isAuto ? "Automatische Verteilung" : "Manuelle Verteilung"}</span>
+            <span className="rb-seating-cg">
+              Gesamtmasse <b style={{ color: r.overweight ? RED : undefined }}>{Math.round(r.totalW)} / {num(wb.mtow)} kg</b>
+              {" · "}CG <b style={{ color: cgColor }}>{r.cg.toFixed(3)} {unit}</b> <em>(Grenzen {fwd.toFixed(3)}–{aft.toFixed(3)})</em>
+            </span>
+            {auto.state === "ok" && !isAuto && (
+              <span className="rb-seating-cg">Automatischer Vorschlag: CG {auto.cg.toFixed(3)} {unit}</span>
+            )}
+          </div>
+        )}
+
+        {outside && (
+          <div className="rb-seat-warn" role="alert">
+            <div><AlertTriangle size={15} /> <b>Diese Verteilung widerspricht dem Weight &amp; Balance.</b></div>
+            <div>
+              {!r.cgOk && (r.cg < fwd
+                ? `Schwerpunkt ${(fwd - r.cg).toFixed(3)} ${unit} vor der vorderen Grenze.`
+                : `Schwerpunkt ${(r.cg - aft).toFixed(3)} ${unit} hinter der hinteren Grenze.`)}
+              {r.overweight && ` Masse ${Math.round(r.totalW - num(wb.mtow))} kg über MTOW.`}
+            </div>
+            <div>Die Gruppe wird rot markiert und die Änderung wird mit deinem Namen protokolliert. Ob geflogen wird, entscheidet der Pilot.</div>
+            <label className="rb-kid-check"><input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> Ich setze die Verteilung bewusst außerhalb der Grenzen.</label>
+          </div>
+        )}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" disabled={auto.state !== "ok" || isAuto} onClick={() => { setIdx(auto.seatIdx); setAck(false); }}
+          title={auto.state !== "ok" ? "Keine gültige automatische Verteilung" : ""}>
+          <RotateCcw size={15} /> Automatisch
+        </button>
+        <button className="rb-secondary" onClick={onClose}>Abbrechen</button>
+        <button className="rb-go" disabled={!canSave} onClick={() => onConfirm(idx, !isAuto)}
+          style={outside ? { background: RED, borderColor: RED, color: "#fff", boxShadow: "0 3px 12px rgba(240,80,110,.3)" } : undefined}>
+          <Check size={16} /> {outside ? "Trotzdem übernehmen" : "Übernehmen"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
 /*  GroupRow · eine Buchungsgruppe im Detail-Modal                    */
 /*  Bewusst auf Modulebene: als Funktion im Render-Body von           */
 /*  DetailModal wäre sie bei jedem Render ein neuer Komponententyp –  */
@@ -1377,7 +1516,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
 /*  als Prop herein.                                                  */
 /* ================================================================== */
 function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canBook,
-  onPrint, onMove, onRemovePassenger, onTakeoff, onLand, onCancel }) {
+  onPrint, onMove, onSeating, onRemovePassenger, onTakeoff, onLand, onCancel }) {
   const passengers = groupPassengers(g);
   return (
     <div>
@@ -1403,7 +1542,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
                   const ev = evaluateWB(ac.wb, newWeights, g.pilotW);
                   if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
                   const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
-                    totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating };
+                    totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating, seatingManual: null };
                   onRemovePassenger(ac.id, isActive ? "active" : "backlog", isActive ? undefined : g.id, updatedGroup);
                 }}><X size={11} /></button>
               )}
@@ -1412,6 +1551,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
         </div>
       )}
       {g.seating && <div className="rb-seating-rows tight">{g.seating.map((x, i) => <span key={i} className="rb-seat-row"><b>{x.seat}</b> ← {x.weight} kg</span>)}</div>}
+      <SeatingNote g={g} />
       {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
       <div className="rb-detail-actions">
         {(canBook || canOperate) && (
@@ -1422,6 +1562,13 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
         {/* Eine Gruppe in der Luft wird nicht verschoben – sie kann nur
             landen. Im Briefing (kein Flug stattgefunden) und für
             Backlog-Gruppen bleibt „Verschieben" erhalten. */}
+        {canDispatch && !(isActive && ac.status === "luft") && Array.isArray(ac.wb?.seats) && ac.wb.seats.length > 1 && (
+          <button className="rb-mini" title="Sitzverteilung manuell ändern" onClick={() => onSeating({
+            where: isActive ? "active" : "backlog", groupId: isActive ? undefined : g.id
+          })}>
+            <Armchair size={14} /> Sitze
+          </button>
+        )}
         {canDispatch && !(isActive && ac.status === "luft") && (
           <button className="rb-mini" onClick={() => onMove({
             where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
@@ -1445,7 +1592,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
 /*  Detail Modal                                                      */
 /* ================================================================== */
 function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
-  onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onPrint }) {
+  onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const s = STATUS[ac.status];
   const a = ac.active;
@@ -1458,6 +1605,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
   const [bError, setBError] = useState("");
   // Move group state
   const [moveFor, setMoveFor] = useState(null); // {where, group, groupId?}
+  const [seatFor, setSeatFor] = useState(null);   // {where, groupId?} – Sitzverteilung bearbeiten
 
   const addBlk = () => {
     // hmToMs legt Start und Ende auf den heutigen Tag – eine Sperre über
@@ -1496,7 +1644,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
             <div className="rb-active-card">
               <GroupRow g={a} isActive={true} canEditPassengers={canBook}
                 ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
-                onPrint={onPrint} onMove={setMoveFor} onRemovePassenger={onRemovePassenger}
+                onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
@@ -1523,7 +1671,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
               </div>
               <GroupRow g={g} isActive={false} canEditPassengers={canBook}
                 ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
-                onPrint={onPrint} onMove={setMoveFor} onRemovePassenger={onRemovePassenger}
+                onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ))}
@@ -1569,6 +1717,17 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           <button className="rb-secondary" onClick={onClose}>Schließen</button>
         </div>
       </Modal>
+
+      {seatFor && (() => {
+        // Gruppe immer frisch aus dem Live-Stand holen: ändert ein anderes
+        // Tablet sie inzwischen, rechnet der Dialog mit dem aktuellen Stand.
+        const g = seatFor.where === "active" ? ac.active : (ac.backlog || []).find((x) => x.id === seatFor.groupId);
+        if (!g || (seatFor.where === "active" && ac.status === "luft")) return null;
+        return (
+          <SeatingModal ac={ac} group={g} onClose={() => setSeatFor(null)}
+            onConfirm={(seatIdx, manual) => { onSetSeating(ac.id, seatFor.where, seatFor.groupId, seatIdx, manual); setSeatFor(null); }} />
+        );
+      })()}
 
       {moveFor && (
         <MoveGroupModal fromAc={ac} group={moveFor.group} fromWhere={moveFor.where} fleet={fleet}
@@ -2188,6 +2347,14 @@ const CSS = `
 .rb-seating-rows.tight{margin-top:8px;}
 .rb-seat-row{font-size:13px;color:var(--txt);}
 .rb-seat-row b{font-family:var(--font-head);font-weight:600;letter-spacing:.02em;}
+.rb-seat-note{display:flex;align-items:center;gap:5px;margin-top:6px;font-size:12px;font-weight:600;color:#7fe9fb;}
+.rb-seat-note.bad{color:#F0506E;}
+.rb-seat-assign{display:flex;flex-direction:column;gap:8px;}
+.rb-seat-assign-row{display:grid;grid-template-columns:1fr auto minmax(150px,auto);gap:10px;align-items:center;}
+.rb-seat-assign-row select{min-width:0;}
+.rb-seat-warn{display:flex;flex-direction:column;gap:6px;border:1px solid rgba(240,80,110,.6);background:rgba(240,80,110,.1);color:var(--txt);border-radius:11px;padding:11px 13px;font-size:13px;line-height:1.45;}
+.rb-seat-warn b{color:#F0506E;}
+@media (max-width:520px){.rb-seat-assign-row{grid-template-columns:1fr auto;}.rb-seat-assign-row select{grid-column:1/-1;}}
 .rb-seating-cg{font-family:var(--font-mono);font-size:12px;color:var(--txt2);}
 .rb-ticket-chip{font-family:var(--font-mono);font-size:11px;font-weight:700;color:#22D3EE;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);border-radius:5px;padding:2px 7px;}
 .rb-detail-status{display:flex;align-items:center;gap:12px;border:1px solid;border-radius:11px;padding:12px 14px;margin-bottom:16px;flex-wrap:wrap;}
