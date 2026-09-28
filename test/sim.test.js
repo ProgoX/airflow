@@ -49,13 +49,21 @@ describe("Reproduzierbarkeit", () => {
     const a = runDay(SCENARIOS.chaos, 7), b = runDay(SCENARIOS.chaos, 7);
     assert.equal(JSON.stringify(a.actions), JSON.stringify(b.actions));
   });
-  test("Minimierung verkleinert einen Chaos-Befund auf wenige Schritte", () => {
-    const r = runDay(SCENARIOS.chaos, 1);
-    const v = hard(r)[0];
-    assert.ok(v, "Chaos-Tag mit Seed 1 hat einen Befund");
-    const min = minimize(r.initial, r.actions, v.code);
-    assert.ok(min.length <= 5, `verkleinert auf ${min.length}`);
-    assert.ok(replay(r.initial, min, v.code));
+  /* Bewusst nicht an einen echten Befund gekoppelt: sonst würde dieser
+     Test rot, sobald die Befunde unten behoben sind. Stattdessen wird in
+     einen normalen Tag eine Gruppe mit 2 Gästen im Einsitzer D-KEWW
+     eingestreut (vom Reducer erlaubt, weicher Befund "kapazitaet"). */
+  test("Minimierung schält einen eingestreuten Befund aus einem ganzen Tag", () => {
+    const r = runDay(SCENARIOS.normal, 1);
+    const kew = r.initial.find((a) => a.reg === "D-KEWW").id;
+    const bad = { type: "addBacklog", acId: kew, group: { id: "GX", label: "Sim GX", guests: 2, weights: [70, 70], createdTs: at("12:00") } };
+    const mid = r.actions.length >> 1;
+    const actions = [...r.actions.slice(0, mid), bad, ...r.actions.slice(mid)];
+    assert.equal(replay(r.initial, r.actions, "kapazitaet"), null, "Ausgangstag ohne Kapazitätsbefund");
+    assert.ok(actions.length > 100, `ganzer Tag: ${actions.length} Aktionen`);
+    const min = minimize(r.initial, actions, "kapazitaet");
+    assert.deepEqual(min, [bad]);
+    assert.ok(replay(r.initial, min, "kapazitaet"));
   });
 });
 
@@ -69,6 +77,18 @@ describe("Betriebs-Szenarien ohne Störungen: keine harten Verletzungen", () => 
       }
     });
   }
+});
+
+describe("Szenario ausfall", () => {
+  test("D-EICC ist am Tagesende abgemeldet, ohne Gruppe und ohne Backlog – auch wenn sie beim Ausfall in der Luft war", () => {
+    for (let s = 1; s <= 10; s++) {
+      const r = runDay(SCENARIOS.ausfall, s);
+      const a = r.fleet.find((x) => x.reg === "D-EICC");
+      assert.equal(a.status, "aus", `Seed ${s}`);
+      assert.equal(a.active, null, `Seed ${s}`);
+      assert.deepEqual(a.backlog, [], `Seed ${s}`);
+    }
+  });
 });
 
 /* ---- Befunde als minimale Folgen ---------------------------------- */

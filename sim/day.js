@@ -112,7 +112,10 @@ export function runDay(scenario, seed, opts = {}) {
     for (const a0 of [...fleet]) {
       const a = ac(a0.id); if (!a) continue;
       const m = a.active && mem.get(a.active.id);
-      if (aog.has(a.id)) {
+      /* Ausgefallener Flieger: ist er gerade in der Luft, landet er zuerst
+         regulär (unten), erst danach wird er abgemeldet und sein Backlog
+         verteilt. Sonst bliebe er bis Tagesende in der Luft. */
+      if (aog.has(a.id) && a.status !== "luft") {
         if (a.status === "briefing") send({ type: "cancelActive", acId: a.id, back: true }, "Groundcrew");
         else if (a.status === "frei") send({ type: "toggleAus", acId: a.id }, "Groundcrew");
         if (ac(a.id).status === "aus") redistribute(ac(a.id));
