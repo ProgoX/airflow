@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Send, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Send, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
@@ -177,6 +177,7 @@ const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
   dispatch: { label: "Dispatch", color: "#22D3EE", Icon: Plane },
   groundcrew: { label: "Groundcrew", color: "#34D399", Icon: HardHat },
+  spotter:  { label: "Spotter",  color: "#A78BFA", Icon: Telescope },
   kasse:    { label: "Kasse",    color: "#F5B544", Icon: ShoppingCart },
   viewer:   { label: "Viewer",   color: "#64748B", Icon: Eye },
 };
@@ -398,7 +399,7 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
     load();
   };
 
-  const ROLES = ["admin", "dispatch", "groundcrew", "kasse", "viewer"];
+  const ROLES = ["admin", "dispatch", "groundcrew", "spotter", "kasse", "viewer"];
   const roleLabel = (r) => ROLE_META[r]?.label || r;
 
   return (
@@ -566,6 +567,7 @@ function Board() {
   const canDispatch = role === "admin" || role === "dispatch";
   const canBook = canDispatch || role === "kasse";
   const canOperate = canDispatch || role === "groundcrew"; // Flug-Status ändern
+  const canFly = canOperate || role === "spotter";          // nur „Gestartet“ / „Gelandet“
 
   // Auth: check sessionStorage on first load
   useEffect(() => {
@@ -822,13 +824,13 @@ function Board() {
       {view === "board" ? (
         <main className="rb-grid">
           {fleet.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
                 if (ac.status === "frei" && ac.backlog.length) { if (canOperate) pullToBriefingPrint(ac.id); return; }
+                if (canFly && ac.status === "briefing") return takeoff(ac.id);
+                if (canFly && ac.status === "luft") return land(ac.id);
                 if (!canOperate) return;
-                if (ac.status === "briefing") return takeoff(ac.id);
-                if (ac.status === "luft") return land(ac.id);
                 if (ac.status === "aus") return toggleAus(ac.id);
               }} />
           ))}
@@ -844,7 +846,7 @@ function Board() {
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
           onClose={() => setDetailId(null)}
           onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
@@ -871,7 +873,7 @@ function Board() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }) {
+function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onPrimary }) {
   const s = STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
@@ -886,7 +888,9 @@ function Strip({ ac, role, canDispatch, canOperate, canBook, onOpen, onPrimary }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
   // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
-  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canOperate) : canOperate);
+  // Spotter: nur Start und Landung, kein „Gäste holen“ und kein „In Betrieb“.
+  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canOperate)
+    : (ac.status === "briefing" || ac.status === "luft") ? canFly : canOperate);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -1538,7 +1542,7 @@ function SeatingModal({ ac, group, onClose, onConfirm }) {
 /*  takt des Board-Ticks. Alles aus dem früheren Closure kommt daher  */
 /*  als Prop herein.                                                  */
 /* ================================================================== */
-function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canBook,
+function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canFly, canBook,
   onPrint, onMove, onSeating, onRemovePassenger, onTakeoff, onLand, onCancel }) {
   const passengers = groupPassengers(g);
   return (
@@ -1600,11 +1604,11 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
             <ArrowLeftRight size={14} /> Verschieben
           </button>
         )}
-        {isActive && canOperate && ac.status === "briefing" && (
+        {isActive && canFly && ac.status === "briefing" && (
           <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
-          <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button></>
+          {canOperate && <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button>}</>
         )}
-        {isActive && canOperate && ac.status === "luft" && (
+        {isActive && canFly && ac.status === "luft" && (
           <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
         )}
       </div>
@@ -1615,7 +1619,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
+function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
   onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const s = STATUS[ac.status];
@@ -1667,7 +1671,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
           {a ? (
             <div className="rb-active-card">
               <GroupRow g={a} isActive={true} canEditPassengers={canBook}
-                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
@@ -1694,7 +1698,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
                 </div>
               </div>
               <GroupRow g={g} isActive={false} canEditPassengers={canBook}
-                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canBook={canBook}
+                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
