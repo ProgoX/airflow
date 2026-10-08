@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Send, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig } from "./boardLogic.js";
+import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 
 /* ================================================================== *
@@ -240,31 +241,11 @@ const elapsed = (ts) => { const s = Math.max(0, Math.floor((Date.now() - ts) / 1
 const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
 const wColor = (pct) => (pct > 100 ? RED : pct >= 96 ? AMBER : STATUS.frei.color);
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
-const hmToMs = (hm, baseNow) => { const [h, m] = (hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
-
-function blockRanges(ac, nowMs) {
-  return (ac.blocks || [])
-    .map((b) => ({ id: b.id, reason: b.reason, s: hmToMs(b.start, nowMs), e: hmToMs(b.end, nowMs) }))
-    .filter((b) => b.e > b.s && b.e > nowMs)
-    .sort((a, b) => a.s - b.s);
-}
 const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
 
-/* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
-   (backlogStarts) und wann der nächste ganz freie Slot beginnt (next).
-   nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
-function slotTimes(ac, nowMs) {
-  if (ac.status === "aus") return { backlogStarts: [], next: null };
-  const cycle = (ac.cycleMin || 40) * 60000;
-  const blocks = blockRanges(ac, nowMs);
-  const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
-  let t = nowMs;
-  if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
-  const backlogStarts = [];
-  for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
-  return { backlogStarts, next: clear(t) };
-}
+/* slotTimes/blockRanges/hmToMs liegen in boardLogic.js (der Server braucht
+   sie für die Auto-SMS). nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
 const nextSlotMs = (ac, nowMs) => slotTimes(ac, nowMs).next;
 
 /* Wann wäre der nächste Platz für eine Gruppe dieser Größe verfügbar?
@@ -287,6 +268,9 @@ function nextFreeForSize(fleet, n, nowMs) {
   return best;
 }
 const slotLabel = (t, nowMs) => (t == null ? "–" : t - nowMs < 60000 ? "jetzt" : fmtHM(t));
+
+/* SMS-Protokoll, -Einstellungen und Dialog-Öffner – vom Board bereitgestellt. */
+const SmsContext = createContext({ log: {}, cfg: smsConfig(null), status: null, canSend: false, open: () => {} });
 
 /* ---- API helper ---- */
 const apiToken = () => sessionStorage.getItem("rb_token") || "";
@@ -549,6 +533,10 @@ function Board() {
   useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [rejected, setRejected] = useState(null);
+  // SMS: Protokoll und Server-Status kommen mit jeder state-Nachricht.
+  const [smsLog, setSmsLog] = useState({});
+  const [smsStatus, setSmsStatus] = useState(null);
+  const [smsFor, setSmsFor] = useState(null); // { acId, groupId }
   // Hinweis nach ein paar Sekunden von selbst ausblenden - er darf die
   // Bedienung am Stand nicht blockieren.
   useEffect(() => {
@@ -622,6 +610,8 @@ function Board() {
           if (m.type === "state") {
             setFleet(m.fleet);
             if (m.config) setCfg(m.config);
+            if (m.smsLog) setSmsLog(m.smsLog);
+            if (m.smsStatus) setSmsStatus(m.smsStatus);
             if (m.role) {
               setRole(m.role); setUsername(m.username); setUserId(m.userId);
               // Auch merken: sonst rendert das Board nach einem Neuladen kurz
@@ -735,7 +725,12 @@ function Board() {
   const nowSlots = Date.now();
   const slotSizes = Array.from({ length: Math.min(Math.max(0, ...fleet.map(capOf)), 6) }, (_, i) => i + 1);
 
+  const smsCfg = smsConfig(cfg);
+  const smsCtx = { log: smsLog, cfg: smsCfg, status: smsStatus, canSend: canBook, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
+  const smsTarget = smsFor ? (() => { const a0 = fleet.find((x) => x.id === smsFor.acId); const g0 = a0 && (a0.active && a0.active.id === smsFor.groupId ? a0.active : (a0.backlog || []).find((x) => x.id === smsFor.groupId)); return g0 ? { ac: a0, g: g0 } : null; })() : null;
+
   return (
+    <SmsContext.Provider value={smsCtx}>
     <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
       <style>{CSS}</style>
       <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
@@ -818,6 +813,12 @@ function Board() {
         </div>
       )}
 
+      {canDispatch && !smsCfg.dryRun && smsStatus && !smsStatus.tokenConfigured && (
+        <div className="rb-rejected" role="alert">
+          <AlertTriangle size={15} /> SMS: Echter Versand ist eingestellt, aber LOX24_API_TOKEN ist auf dem Server nicht gesetzt – es werden keine SMS verschickt.
+        </div>
+      )}
+
       {view === "board" ? (
         <main className="rb-grid">
           {fleet.map((ac) => (
@@ -852,7 +853,8 @@ function Board() {
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
           onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
+      {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
@@ -862,6 +864,7 @@ function Board() {
         <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} self={changePwFor.userId === userId} onClose={() => setChangePwFor(null)} />
       )}
     </div>
+    </SmsContext.Provider>
   );
 }
 
@@ -994,6 +997,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
   const [names, setNames] = useState(Array(maxCap).fill(""));
   const [kids, setKids] = useState(Array(maxCap).fill(false));
   const [comment, setComment] = useState("");
+  const [phone, setPhone] = useState("");
+  const [smsOk, setSmsOk] = useState(false);
   const [selKey, setSelKey] = useState(null);
   const [duration, setDuration] = useState(20);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
@@ -1061,6 +1066,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
   const chosenFree = chosen && chosen.kind === "new" && chosen.ac.status === "frei" && !chosen.ac.active && !activeBlock(chosen.ac, Date.now());
 
   const ticketSummary = (ps) => ps.map((p) => p.ticket).filter(Boolean).join(", ");
+  // Nummer nur speichern, wenn eine eingegeben wurde (Datensparsamkeit).
+  const contact = () => (phone.trim() ? { phone: phone.trim(), smsOk } : {});
+  const phoneBad = phone.trim() !== "" && !normalizePhone(phone);
   const makeNewGroup = () => {
     const e = chosen.ev, ac = chosen.ac;
     const passengers = w.map((wt, i) => ({ id: uid(), name: (names[i] || "").trim() || `Gast ${i + 1}`, weight: wt, child: !!kids[i], ticket: (tickets[i] || "").trim() }));
@@ -1071,6 +1079,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
       unit: ac.wb.unit || "m", seating: e.seating,
       durationMin: duration, returnTime, takeoffTs: undefined,
+      ...contact(),
     };
   };
   const makeJoinGroup = () => {
@@ -1081,6 +1090,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
     return { ...g, guests: passengers.length, weights: passengers.map((p) => p.weight), passengers,
       ticket: ticketSummary(passengers),
       comment: comment.trim() || g.comment || "",
+      ...(g.phone ? {} : contact()),
       totalKg: Math.round(e.totalW), cg: e.cg, seating: e.seating, seatingManual: null };
   };
 
@@ -1127,6 +1137,19 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
         </div>
 
         {(!ticketsOk || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
+
+        <div className="rb-split">
+          <div className="rb-field">
+            <label>Mobilnummer für SMS (optional)</label>
+            <input type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="z. B. 0171 1234567"
+              style={phoneBad ? { borderColor: RED } : undefined} />
+            {phoneBad && <span className="rb-hint" style={{ color: RED }}>Nummer ungültig – so wird keine SMS verschickt.</span>}
+          </div>
+          <div className="rb-field" style={{ justifyContent: "flex-end" }}>
+            <label className="rb-kid-check"><input type="checkbox" checked={smsOk} disabled={!phone.trim()} onChange={(e) => setSmsOk(e.target.checked)} /> SMS-Benachrichtigung OK</label>
+            <span className="rb-hint" style={{ margin: 0 }}>Ohne Häkchen keine automatische SMS. Nummer wird am Folgetag gelöscht.</span>
+          </div>
+        </div>
 
         <div className="rb-field">
           <label>Kommentar (optional)</label>
@@ -1526,6 +1549,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
         <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
       </div>
       {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
+      <SmsInfo ac={ac} g={g} />
       {isActive && (() => { const od = overdueMin(ac); return od ? <div className="rb-grp-overdue"><AlertTriangle size={13} /> Überfällig: {od} min über geplanter Dauer</div> : null; })()}
       {/* Passenger list */}
       {passengers.length > 0 && (
@@ -1740,6 +1764,266 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canBook, onClos
 /* ================================================================== */
 /*  Fleet Modal + W&B Editor                                          */
 /* ================================================================== */
+/* ================================================================== */
+/*  SMS (LOX24) · Anzeige an der Buchung, Sende-Dialog, Einstellungen */
+/*  Versand läuft ausschließlich über den Server (POST /api/sms) –    */
+/*  das Token kennt der Browser nie.                                  */
+/* ================================================================== */
+const SMS_STATUS_LABEL = { test: "Test", pending: "wird gesendet", sent: "gesendet", error: "Fehler" };
+const smsTagClass = (e) => (e.status === "error" ? "error" : e.test ? "test" : e.status);
+const smsTagText = (e) => (e.status === "error" ? "Fehler" : e.test ? "Test" : `echt · ${SMS_STATUS_LABEL[e.status] || e.status}`);
+const SMS_SAMPLE = (minutes) => ({ name: "Anna Müller", zeit: fmtHM(Date.now() + (Number(minutes) || 10) * 60000), flugzeug: "D-EICC", minuten: Number(minutes) || 10 });
+
+function SmsInfo({ ac, g }) {
+  const ctx = useContext(SmsContext);
+  const log = (ctx.log && ctx.log[g.id]) || [];
+  if (!g.phone && !log.length) return null;
+  const valid = !!normalizePhone(g.phone);
+  return (
+    <div className="rb-sms-box">
+      <div className="rb-sms-head">
+        <Smartphone size={13} />
+        {g.phone ? <span>{g.phone}{!valid && <em style={{ color: RED }}> (ungültig)</em>}</span> : <span>keine Nummer mehr</span>}
+        {g.phone && <span className="rb-sms-ok" style={{ color: g.smsOk ? STATUS.frei.color : "var(--txt3)" }}>{g.smsOk ? "Auto-SMS OK" : "keine Auto-SMS"}</span>}
+        {ctx.canSend && valid && (
+          <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> SMS senden</button>
+        )}
+      </div>
+      {log.length > 0 && (
+        <div className="rb-sms-log">
+          {log.map((e) => (
+            <div key={e.id} className="rb-sms-entry">
+              <div className="rb-sms-entry-h">
+                <span className={"rb-sms-tag " + smsTagClass(e)}>{smsTagText(e)}</span>
+                <b>{fmtHM(e.ts)}</b>
+                <span>{e.kind === "manual" ? `manuell${e.by ? ` · ${e.by}` : ""}` : `Regel „${e.ruleName || "?"}"`}</span>
+                {e.parts > 1 && <span>{e.parts} Teile</span>}
+              </div>
+              <div className="rb-sms-text">{e.text}</div>
+              {e.error && <div className="rb-sms-err"><AlertTriangle size={11} /> {e.error}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SmsChip({ g }) {
+  const ctx = useContext(SmsContext);
+  const log = (ctx.log && ctx.log[g.id]) || [];
+  if (!log.length) return g.phone ? <span className="rb-sms-chip" title="Mobilnummer hinterlegt"><Smartphone size={11} /></span> : null;
+  const last = log[log.length - 1];
+  return <span className={"rb-sms-chip " + smsTagClass(last)} title={`${log.length} SMS · zuletzt ${fmtHM(last.ts)} (${smsTagText(last)})`}><Send size={11} /> {log.length}× SMS{last.test ? " (Test)" : ""}</span>;
+}
+
+function SmsPreview({ text, vars }) {
+  const filled = fillTemplate(text, vars);
+  const p = smsParts(filled);
+  return (
+    <div>
+      <div className="rb-sms-preview">{filled || <em style={{ color: "var(--txt3)" }}>(leer)</em>}</div>
+      <div className="rb-sms-count" style={{ color: p.parts > 1 ? AMBER : "var(--txt2)" }}>
+        {p.chars} / {p.limit} Zeichen · {p.parts} {p.parts === 1 ? "SMS" : "SMS-Teile"}{p.unicode ? " · Unicode (Sonderzeichen → 70 je SMS)" : ""}
+      </div>
+    </div>
+  );
+}
+
+function PlaceholderButtons({ onInsert }) {
+  return (
+    <div className="rb-sms-ph">
+      {SMS_PLACEHOLDERS.map((ph) => <button key={ph} type="button" className="rb-mini" onClick={() => onInsert(ph)}>{ph}</button>)}
+    </div>
+  );
+}
+
+function SmsDialog({ ac, g, onClose }) {
+  const ctx = useContext(SmsContext);
+  const templates = ctx.cfg.templates || [];
+  const [tplId, setTplId] = useState(templates[0] ? templates[0].id : "");
+  const [text, setText] = useState(templates[0] ? templates[0].text : "");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null); // { ok, msg }
+  const now = Date.now();
+  const b = findBooking([ac], g.id, now);
+  const vars = templateVars(ac, g, b ? b.slotTs : null, now);
+  const blocked = !ctx.cfg.dryRun && ctx.status && !ctx.status.tokenConfigured;
+  const pick = (id) => { setTplId(id); const t = templates.find((x) => x.id === id); if (t) setText(t.text); };
+  const send = async () => {
+    setBusy(true); setResult(null);
+    try {
+      const r = await apiFetch("/api/sms", { method: "POST", body: { groupId: g.id, text: fillTemplate(text, vars) } });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && data.ok) setResult({ ok: true, msg: data.entry && data.entry.test ? "Im Testmodus protokolliert – es wurde nichts verschickt." : "SMS verschickt." });
+      else setResult({ ok: false, msg: data.error || (data.entry && data.entry.error) || `Fehler ${r.status}` });
+    } catch (_) {
+      setResult({ ok: false, msg: "Keine Verbindung zum Server." });
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal onClose={onClose} title={`SMS an ${groupName(g) || "Gast"}`} accent={ctx.cfg.dryRun ? AMBER : STATUS.frei.color}>
+      <div className="rb-form">
+        <div className="rb-empty2" style={{ color: ctx.cfg.dryRun ? AMBER : "var(--txt)" }}>
+          <Smartphone size={14} /> {g.phone} · {ac.reg}
+          {ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand über LOX24"}
+        </div>
+        {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> LOX24_API_TOKEN fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
+        {!g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
+        <div className="rb-field">
+          <label>Vorlage</label>
+          <select value={tplId} onChange={(e) => pick(e.target.value)}>
+            <option value="">Freitext</option>
+            {templates.map((t) => <option key={t.id} value={t.id}>{t.name || "Vorlage"}</option>)}
+          </select>
+        </div>
+        <div className="rb-field">
+          <label>Text</label>
+          <textarea className="rb-comment" rows={4} value={text} onChange={(e) => { setText(e.target.value); setTplId(""); }} />
+          <PlaceholderButtons onInsert={(ph) => { setText((t) => t + ph); setTplId(""); }} />
+        </div>
+        <div className="rb-field">
+          <label>Vorschau</label>
+          <SmsPreview text={text} vars={vars} />
+        </div>
+        {result && <div className="rb-empty2" style={{ color: result.ok ? STATUS.frei.color : RED }}>{result.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {result.msg}</div>}
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-ghost" onClick={onClose}>{result && result.ok ? "Schließen" : "Abbrechen"}</button>
+        <button className="rb-go" disabled={busy || blocked || !text.trim()} onClick={send}><Send size={16} /> {busy ? "Sende …" : ctx.cfg.dryRun ? "Test-SMS protokollieren" : "SMS senden"}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function SmsRuleEditor({ rule, onSave, onCancel }) {
+  const [r, setR] = useState(rule);
+  const set = (k, v) => setR({ ...r, [k]: v });
+  const minutesOk = Number(r.minutes) > 0;
+  return (
+    <div className="rb-sms-editor">
+      <div className="rb-split">
+        <div className="rb-field"><label>Name</label><input value={r.name || ""} onChange={(e) => set("name", e.target.value)} placeholder="z. B. 10 Min vorher" /></div>
+        <div className="rb-field"><label>{r.type === "shift" ? "Verschiebung um mehr als (min)" : "Minuten vor der Slotzeit"}</label>
+          <input type="number" min="1" value={r.minutes} onChange={(e) => set("minutes", e.target.value === "" ? "" : Number(e.target.value))} style={!minutesOk ? { borderColor: RED } : undefined} /></div>
+      </div>
+      <div className="rb-field"><label>Auslöser</label>
+        <div className="rb-seg">
+          <button className={r.type === "before" ? "on" : ""} onClick={() => set("type", "before")}>X Min vor Slot</button>
+          <button className={r.type === "shift" ? "on" : ""} onClick={() => set("type", "shift")}>Slot verschoben</button>
+        </div>
+        <span className="rb-hint" style={{ margin: 0 }}>{r.type === "shift"
+          ? "Nur wenn zu dieser Buchung schon eine SMS rausging und sich die berechnete Slotzeit seitdem um mehr als Y Minuten verschoben hat. {minuten} = Verschiebung."
+          : "Feuert, sobald die aktuell berechnete Slotzeit höchstens X Minuten entfernt ist. {minuten} = Minuten bis zum Slot."} Jede Regel feuert höchstens einmal pro Buchung.</span>
+      </div>
+      <div className="rb-field"><label>Nachricht</label>
+        <textarea className="rb-comment" rows={3} value={r.text || ""} onChange={(e) => set("text", e.target.value)} />
+        <PlaceholderButtons onInsert={(ph) => set("text", (r.text || "") + ph)} />
+      </div>
+      <div className="rb-field"><label>Vorschau (Beispieldaten)</label><SmsPreview text={r.text} vars={SMS_SAMPLE(r.minutes)} /></div>
+      <label className="rb-kid-check"><input type="checkbox" checked={!!r.active} onChange={(e) => set("active", e.target.checked)} /> Regel aktiv</label>
+      <div className="rb-sms-editor-foot">
+        <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
+        <button className="rb-secondary" disabled={!minutesOk || !(r.text || "").trim()} onClick={() => onSave({ ...r, name: (r.name || "").trim() || "Regel", minutes: Number(r.minutes), text: r.text.trim() })}><Check size={15} /> Regel speichern</button>
+      </div>
+    </div>
+  );
+}
+
+function SmsTemplateEditor({ template, onSave, onCancel }) {
+  const [t, setT] = useState(template);
+  return (
+    <div className="rb-sms-editor">
+      <div className="rb-field"><label>Name</label><input value={t.name || ""} onChange={(e) => setT({ ...t, name: e.target.value })} placeholder="z. B. Bitte zum Briefing" /></div>
+      <div className="rb-field"><label>Text</label>
+        <textarea className="rb-comment" rows={3} value={t.text || ""} onChange={(e) => setT({ ...t, text: e.target.value })} />
+        <PlaceholderButtons onInsert={(ph) => setT({ ...t, text: (t.text || "") + ph })} />
+      </div>
+      <div className="rb-field"><label>Vorschau (Beispieldaten)</label><SmsPreview text={t.text} vars={SMS_SAMPLE(10)} /></div>
+      <div className="rb-sms-editor-foot">
+        <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
+        <button className="rb-secondary" disabled={!(t.text || "").trim()} onClick={() => onSave({ ...t, name: (t.name || "").trim() || "Vorlage", text: t.text.trim() })}><Check size={15} /> Vorlage speichern</button>
+      </div>
+    </div>
+  );
+}
+
+function SmsSettings({ cfg, onAction }) {
+  const ctx = useContext(SmsContext);
+  const s = smsConfig(cfg);
+  const [sender, setSender] = useState(s.sender || "");
+  const [edit, setEdit] = useState(null); // { kind: "rule"|"template", item }
+  const senderOk = isValidSender(sender);
+  const setDryRun = (on) => {
+    if (!on && !confirm("Testmodus ausschalten?\n\nDanach verschickt das Board ECHTE, kostenpflichtige SMS über LOX24 – manuell und (falls aktiv) automatisch.")) return;
+    onAction({ type: "setSms", patch: { dryRun: on } });
+  };
+  const describe = (r) => (r.type === "shift" ? `Slot um > ${r.minutes} min verschoben` : `${r.minutes} min vor Slot`);
+  return (
+    <div className="rb-cfg-block">
+      <h4 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}><Smartphone size={15} /> SMS-Benachrichtigung (LOX24)</h4>
+      <div className="rb-sms-flags">
+        <label className="rb-kid-check"><input type="checkbox" checked={!!s.auto} onChange={(e) => onAction({ type: "setSms", patch: { auto: e.target.checked } })} /> Auto-SMS nach Regeln</label>
+        <label className="rb-kid-check"><input type="checkbox" checked={!!s.dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Testmodus (nichts wird verschickt)</label>
+      </div>
+      <div className="rb-field" style={{ marginTop: 10 }}>
+        <label>Absendername (max. 11 Zeichen, nur Buchstaben/Ziffern/Leerzeichen)</label>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input value={sender} maxLength={15} onChange={(e) => setSender(e.target.value)} style={!senderOk ? { borderColor: RED } : undefined} />
+          <button className="rb-secondary" disabled={!senderOk || sender.trim() === s.sender} onClick={() => onAction({ type: "setSms", patch: { sender: sender.trim() } })}><Check size={15} /> Speichern</button>
+        </div>
+      </div>
+      <p className="rb-hint">
+        {s.dryRun ? "Testmodus AN: SMS werden nur im Board protokolliert (Kennzeichen „Test“), kein API-Aufruf." : "Testmodus AUS: echter Versand."}
+        {ctx.status && <> · Server-Token: <b style={{ color: ctx.status.tokenConfigured ? STATUS.frei.color : RED }}>{ctx.status.tokenConfigured ? "gesetzt" : "fehlt"}</b> · Cron-Endpoint: {ctx.status.tickEndpoint ? "aktiv" : "aus"}</>}
+      </p>
+
+      <div className="rb-block-head" style={{ marginTop: 12 }}><h4 style={{ margin: 0, fontSize: 13 }}>Automatische Regeln</h4>
+        <button className="rb-mini" onClick={() => setEdit({ kind: "rule", item: { id: uid(), name: "", type: "before", minutes: 10, active: true, text: "Hallo {name}, Ihr Rundflug mit {flugzeug} startet in ca. {minuten} Min. (gegen {zeit} Uhr)." } })}><Plus size={13} /> Regel</button>
+      </div>
+      {s.rules.length === 0 && <div className="rb-empty2">Keine Regeln.</div>}
+      {s.rules.map((r) => (edit && edit.kind === "rule" && edit.item.id === r.id) ? null : (
+        <div key={r.id} className="rb-bl-row">
+          <div className="rb-bl-info">
+            <span className="rb-grp-name" style={{ opacity: r.active ? 1 : 0.5 }}>{r.name || "Regel"} <em className="rb-grp-meta">· {describe(r)}{r.active ? "" : " · inaktiv"}</em></span>
+            <span className="rb-grp-meta" style={{ whiteSpace: "normal" }}>{r.text}</span>
+          </div>
+          <div className="rb-bl-act">
+            <label className="rb-kid-check" title="aktiv"><input type="checkbox" checked={!!r.active} onChange={(e) => onAction({ type: "saveSmsRule", rule: { ...r, active: e.target.checked } })} /></label>
+            <button className="rb-mini" onClick={() => setEdit({ kind: "rule", item: r })}>Bearbeiten</button>
+            <button className="rb-mini danger" onClick={() => { if (confirm(`Regel „${r.name || "Regel"}" löschen?`)) onAction({ type: "removeSmsRule", ruleId: r.id }); }}><Trash2 size={14} /></button>
+          </div>
+        </div>
+      ))}
+      {edit && edit.kind === "rule" && (
+        <SmsRuleEditor key={edit.item.id} rule={edit.item} onCancel={() => setEdit(null)} onSave={(rule) => { onAction({ type: "saveSmsRule", rule }); setEdit(null); }} />
+      )}
+
+      <div className="rb-block-head" style={{ marginTop: 14 }}><h4 style={{ margin: 0, fontSize: 13 }}>Vorlagen für manuelle SMS</h4>
+        <button className="rb-mini" onClick={() => setEdit({ kind: "template", item: { id: uid(), name: "", text: "" } })}><Plus size={13} /> Vorlage</button>
+      </div>
+      {s.templates.length === 0 && <div className="rb-empty2">Keine Vorlagen.</div>}
+      {s.templates.map((t) => (edit && edit.kind === "template" && edit.item.id === t.id) ? null : (
+        <div key={t.id} className="rb-bl-row">
+          <div className="rb-bl-info">
+            <span className="rb-grp-name">{t.name || "Vorlage"}</span>
+            <span className="rb-grp-meta" style={{ whiteSpace: "normal" }}>{t.text}</span>
+          </div>
+          <div className="rb-bl-act">
+            <button className="rb-mini" onClick={() => setEdit({ kind: "template", item: t })}>Bearbeiten</button>
+            <button className="rb-mini danger" onClick={() => { if (confirm(`Vorlage „${t.name || "Vorlage"}" löschen?`)) onAction({ type: "removeSmsTemplate", templateId: t.id }); }}><Trash2 size={14} /></button>
+          </div>
+        </div>
+      ))}
+      {edit && edit.kind === "template" && (
+        <SmsTemplateEditor key={edit.item.id} template={edit.item} onCancel={() => setEdit(null)} onSave={(template) => { onAction({ type: "saveSmsTemplate", template }); setEdit(null); }} />
+      )}
+      <p className="rb-hint">Platzhalter: {SMS_PLACEHOLDERS.join(" ")} · Telefonnummern und SMS-Protokoll werden am Folgetag automatisch gelöscht.</p>
+    </div>
+  );
+}
+
 function BookingsView({ fleet, onOpen }) {
   const rank = { luft: 0, briefing: 1, backlog: 2 };
   const bookings = [];
@@ -1779,7 +2063,7 @@ function BookingsView({ fleet, onOpen }) {
                   {kind === "luft" && g.takeoffTs && <span><Clock size={12} /> {elapsed(g.takeoffTs)}</span>}
                   {kind === "backlog" && g.returnTime && <span><Clock size={12} /> zurück {g.returnTime}</span>}
                 </div>
-                <div className="rb-booking-ac"><PlaneIcon size={13} /> {ac.reg} · {ac.type}</div>
+                <div className="rb-booking-ac"><PlaneIcon size={13} /> {ac.reg} · {ac.type}<SmsChip g={g} /></div>
               </button>
             );
           })}
@@ -1789,7 +2073,7 @@ function BookingsView({ fleet, onOpen }) {
   );
 }
 
-function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
@@ -1908,6 +2192,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onImportFleet, onEndOfD
           </button>
         </div>
       </div>
+      <SmsSettings cfg={cfg} onAction={onSmsAction} />
       <div className="rb-cfg-block">
         <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
         <div className="rb-io-row">
@@ -2147,6 +2432,28 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-sms-box{margin-top:8px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--raised);}
+.rb-sms-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--txt);font-family:var(--font-mono);}
+.rb-sms-ok{font-size:11px;font-weight:700;}
+.rb-sms-log{display:flex;flex-direction:column;gap:6px;margin-top:8px;}
+.rb-sms-entry{border-top:1px dashed var(--line);padding-top:6px;}
+.rb-sms-entry-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--txt2);}
+.rb-sms-tag{font-size:10.5px;font-weight:800;border-radius:5px;padding:1px 7px;border:1px solid;text-transform:uppercase;letter-spacing:.03em;}
+.rb-sms-tag.test{color:#F5B544;border-color:rgba(245,181,68,.5);background:rgba(245,181,68,.1);}
+.rb-sms-tag.sent{color:#2DD46A;border-color:rgba(45,212,106,.5);background:rgba(45,212,106,.1);}
+.rb-sms-tag.pending{color:#22D3EE;border-color:rgba(34,211,238,.5);}
+.rb-sms-tag.error{color:#F0506E;border-color:rgba(240,80,110,.5);background:rgba(240,80,110,.1);}
+.rb-sms-text{font-size:12.5px;color:var(--txt);margin-top:3px;white-space:pre-wrap;word-break:break-word;}
+.rb-sms-err{font-size:11.5px;color:#F0506E;margin-top:2px;}
+.rb-sms-chip{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:700;color:var(--txt2);}
+.rb-sms-chip.test{color:#F5B544;} .rb-sms-chip.sent{color:#2DD46A;} .rb-sms-chip.error{color:#F0506E;}
+.rb-sms-preview{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 11px;font-size:13px;white-space:pre-wrap;word-break:break-word;color:var(--txt);}
+.rb-sms-count{font-family:var(--font-mono);font-size:11.5px;margin-top:4px;}
+.rb-sms-ph{display:flex;gap:6px;flex-wrap:wrap;}
+.rb-sms-ph .rb-mini{padding:4px 8px;font-family:var(--font-mono);font-size:11.5px;}
+.rb-sms-flags{display:flex;gap:18px;flex-wrap:wrap;}
+.rb-sms-editor{display:flex;flex-direction:column;gap:10px;border:1px solid var(--line);border-radius:11px;padding:12px;margin-top:8px;background:var(--raised);}
+.rb-sms-editor-foot{display:flex;justify-content:flex-end;gap:8px;}
 /* --- Counter / View-Toggle / Buchungs-Ansicht / Copyright --- */
 .rb-counter{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:var(--font-mono);white-space:nowrap;}
 .rb-counter b{color:var(--txt);font-weight:800;}

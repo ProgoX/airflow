@@ -55,7 +55,7 @@ describe("Grundlagen", () => {
   });
 
   test("isConfigAction() erkennt nur die Konfigurationsaktionen", () => {
-    assert.deepStrictEqual(CONFIG_ACTIONS, ["setConfig"]);
+    assert.deepStrictEqual(CONFIG_ACTIONS, ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate"]);
     assert.equal(isConfigAction("setConfig"), true);
     assert.equal(isConfigAction("startNow"), false);
   });
