@@ -11,9 +11,15 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { pbkdf2Sync, randomBytes } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction } from "../src/boardLogic.js";
+import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
+import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
+import { sendSms, tokenConfigured } from "./sms.js";
+
+/* Sperrzeiten ("HH:MM"), SMS-Uhrzeiten und die Löschung „am Folgetag"
+   rechnen in deutscher Ortszeit – auch wenn der Host auf UTC läuft. */
+process.env.TZ = process.env.TZ || "Europe/Berlin";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -286,26 +292,35 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG } };
-    // Neuformat: { fleet, config }
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {} };
+    // Neuformat: { fleet, config, smsLog? } – smsLog ist neu und optional
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
-      return { fleet: raw.fleet, config: { ...DEFAULT_CONFIG, ...(raw.config || {}) } };
+      return { fleet: raw.fleet, config: { ...DEFAULT_CONFIG, ...(raw.config || {}) },
+        smsLog: raw.smsLog && typeof raw.smsLog === "object" && !Array.isArray(raw.smsLog) ? raw.smsLog : {} };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG } };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {} };
 }
 let state = loadState();
 
 let saveTimer = null;
+function writeState() {
+  try {
+    fs.mkdirSync(path.dirname(DATA), { recursive: true });
+    const tmp = DATA + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, DATA);
+  } catch (e) { console.error("Speichern fehlgeschlagen:", e.message); }
+}
 function persist() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(path.dirname(DATA), { recursive: true });
-      const tmp = DATA + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(state));
-      fs.renameSync(tmp, DATA);
-    } catch (e) { console.error("Speichern fehlgeschlagen:", e.message); }
-  }, 300);
+  saveTimer = setTimeout(writeState, 300);
+}
+/* Sofort schreiben – für SMS-Vermerke: der Eintrag muss auf der Platte
+   stehen, BEVOR die Anfrage an LOX24 rausgeht. Stürzt der Prozess
+   dazwischen ab, bleibt "pending" stehen und es geht nichts doppelt raus. */
+function persistNow() {
+  clearTimeout(saveTimer);
+  writeState();
 }
 
 /* ================================================================== */
@@ -333,6 +348,12 @@ const ACTION_RIGHTS = {
   removeBlock:     ["dispatch"],
   // Anzeige-Texte
   setConfig:       ["dispatch"],
+  // SMS-Einstellungen
+  setSms:            ["dispatch"],
+  saveSmsRule:       ["dispatch"],
+  removeSmsRule:     ["dispatch"],
+  saveSmsTemplate:   ["dispatch"],
+  removeSmsTemplate: ["dispatch"],
   // Nur Admin
   saveAircraft:    [],
   createAircraft:  [],
@@ -526,6 +547,127 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* ================================================================== */
+/*  SMS (LOX24) – manuell und automatisch                             */
+/* ================================================================== */
+/* Versandvermerke liegen in state.smsLog[groupId] (persistiert in
+   board.json). Ablauf je SMS: Eintrag "pending" anlegen und SOFORT
+   speichern, dann senden, dann Status nachtragen. Ins Audit-Log kommen
+   weder Nummer noch Text – das Audit wird nicht am Folgetag gelöscht. */
+const SMS_MANUAL_ROLES = ["admin", "dispatch", "kasse"];
+const SMS_TEXT_MAX = 1530;
+const SMS_TICK_SECRET = (process.env.SMS_TICK_SECRET || "").trim();
+
+const smsStatus = () => ({ tokenConfigured: tokenConfigured(), tickEndpoint: !!SMS_TICK_SECRET });
+
+function updateSmsEntry(groupId, entryId, patch) {
+  const list = state.smsLog[groupId];
+  if (!list) return null;
+  const i = list.findIndex((e) => e.id === entryId);
+  if (i < 0) return null;
+  const next = { ...list[i], ...patch };
+  state.smsLog = { ...state.smsLog, [groupId]: list.map((e, j) => (j === i ? next : e)) };
+  return next;
+}
+
+async function deliverSms({ groupId, to, text, slotTs, kind, ruleId = null, ruleName = "", by = "" }) {
+  const sms = smsConfig(state.config);
+  const entry = {
+    id: randomBytes(6).toString("hex"), ts: Date.now(), kind, ruleId, ruleName, by,
+    text, to: maskPhone(to), test: !!sms.dryRun, status: "pending", slotTs: slotTs ?? null,
+  };
+  state.smsLog = { ...state.smsLog, [groupId]: [...(state.smsLog[groupId] || []), entry] };
+  persistNow();
+  broadcast();
+  const r = await sendSms({ to, text, sender: sms.sender, callbackData: groupId, dryRun: sms.dryRun });
+  const done = updateSmsEntry(groupId, entry.id, { status: r.status, parts: r.parts, ...(r.error ? { error: r.error } : {}) }) || { ...entry, status: r.status };
+  persistNow();
+  broadcast();
+  console.log(`  SMS ${done.test ? "[Test]" : "[echt]"} ${kind}${ruleName ? ` „${ruleName}"` : ""} · Buchung ${groupId} · ${done.status}${r.error ? ` · ${r.error}` : ""}`);
+  audit("sms", { groupId, kind, ruleId, by, test: done.test, status: done.status, parts: r.parts, error: r.error });
+  return done;
+}
+
+/* Prüft alle Buchungen gegen die aktiven Regeln. Läuft jede Minute und
+   über /api/sms/tick; nie zweimal gleichzeitig. Löscht außerdem
+   Nummern und Protokoll vom Vortag. */
+let smsTickRunning = false;
+async function runSmsTick(source) {
+  if (smsTickRunning) return { skipped: "läuft bereits" };
+  smsTickRunning = true;
+  try {
+    const now = Date.now();
+    const purged = purgeSmsData(state.fleet, state.smsLog, startOfDay(now));
+    if (purged.changed) {
+      state.fleet = purged.fleet;
+      state.smsLog = purged.smsLog;
+      persistNow();
+      broadcast();
+      audit("sms_purge", { source });
+    }
+    const sms = smsConfig(state.config);
+    if (!sms.auto) return { due: 0, sent: 0, auto: false };
+    if (!sms.dryRun && !tokenConfigured()) return { due: 0, sent: 0, error: "LOX24_API_TOKEN fehlt" };
+    const due = dueSms(state.fleet, sms, state.smsLog, now);
+    let sent = 0;
+    for (const d of due) {
+      const e = await deliverSms({ groupId: d.groupId, to: d.to, text: d.text, slotTs: d.slotTs, kind: "auto", ruleId: d.rule.id, ruleName: d.rule.name || "" });
+      if (e.status !== "error") sent++;
+    }
+    return { due: due.length, sent, test: !!sms.dryRun };
+  } finally {
+    smsTickRunning = false;
+  }
+}
+
+app.post("/api/sms", auth, async (req, res) => {
+  if (!SMS_MANUAL_ROLES.includes(req.user.role)) return res.status(403).json({ error: "Nicht erlaubt" });
+  const { groupId, text } = req.body || {};
+  if (typeof groupId !== "string" || typeof text !== "string" || !text.trim()) {
+    return res.status(400).json({ error: "Buchung und Text erforderlich" });
+  }
+  if (text.length > SMS_TEXT_MAX) return res.status(400).json({ error: `Text zu lang (max. ${SMS_TEXT_MAX} Zeichen)` });
+  const b = findBooking(state.fleet, groupId, Date.now());
+  if (!b) return res.status(404).json({ error: "Buchung nicht gefunden" });
+  const to = normalizePhone(b.g.phone);
+  if (!to) return res.status(400).json({ error: "Keine gültige Telefonnummer an der Buchung" });
+  const sms = smsConfig(state.config);
+  if (!sms.dryRun && !tokenConfigured()) {
+    return res.status(503).json({ error: "Echter Versand deaktiviert: LOX24_API_TOKEN ist auf dem Server nicht gesetzt." });
+  }
+  try {
+    const entry = await deliverSms({ groupId, to, text: text.trim(), slotTs: b.slotTs, kind: "manual", by: req.user.username });
+    res.status(entry.status === "error" ? 502 : 200).json({ ok: entry.status !== "error", entry });
+  } catch (e) {
+    res.status(500).json({ error: "Versand fehlgeschlagen" });
+  }
+});
+
+/* Für einen Cronjob, falls die Node-App auf dem Webhosting schläft.
+   Secret per Header X-SMS-Tick-Secret oder ?secret=…; ohne
+   SMS_TICK_SECRET ist der Endpoint abgeschaltet. */
+const tickLimiter = createLoginLimiter();
+const sameSecret = (a, b) => {
+  const h = (s) => createHash("sha256").update(String(s)).digest();
+  return timingSafeEqual(h(a), h(b));
+};
+app.all("/api/sms/tick", async (req, res) => {
+  if (!SMS_TICK_SECRET) return res.status(404).json({ error: "Tick-Endpoint deaktiviert (SMS_TICK_SECRET nicht gesetzt)" });
+  const ip = req.ip || "?";
+  if (tickLimiter.blockedSec(ip)) return res.status(429).json({ error: "Zu viele Fehlversuche" });
+  const given = req.get("X-SMS-Tick-Secret") || (typeof req.query.secret === "string" ? req.query.secret : "");
+  if (!given || !sameSecret(given, SMS_TICK_SECRET)) {
+    tickLimiter.noteFail(ip);
+    return res.status(401).json({ error: "Secret falsch" });
+  }
+  tickLimiter.noteOk(ip);
+  try {
+    res.json({ ok: true, ...(await runSmsTick("tick")) });
+  } catch (e) {
+    res.status(500).json({ error: "Tick fehlgeschlagen" });
+  }
+});
+
 /* ---- gebautes Frontend ausliefern ----
    Die Dateien unter assets/ tragen den Build-Hash im Namen und ändern sich
    nie – die dürfen dauerhaft im Browser bleiben. index.html darf das gerade
@@ -571,6 +713,7 @@ function sendState(ws, u) {
   try {
     ws.send(JSON.stringify({
       type: "state", fleet: state.fleet, config: state.config,
+      smsLog: state.smsLog, smsStatus: smsStatus(),
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
@@ -651,6 +794,8 @@ wss.on("connection", (ws) => {
       audit("action_error", { user: u.username, role: u.role, type: m.type, error: String(e.message || e) });
       return ablehnen("error");
     }
+    // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
+    if (m.type === "endOfDay" || m.type === "reset") state.smsLog = {};
     persist();
     broadcast();
     let extra = {};
@@ -704,5 +849,11 @@ server.listen(PORT, () => {
     ? `  trust proxy: AN – Client-IP aus X-Forwarded-For, HSTS über X-Forwarded-Proto`
     : `  trust proxy: AUS – X-Forwarded-For wird ignoriert, kein HSTS ohne echtes HTTPS`);
   if (!TRUST_PROXY) console.log(`               Hinter einem Proxy (Webhosting) TRUST_PROXY=1 setzen.`);
+  const sms = smsConfig(state.config);
+  console.log(`  SMS (LOX24): ${sms.dryRun ? "Testmodus" : "echter Versand"} · Auto-SMS ${sms.auto ? "AN" : "AUS"} · Token ${tokenConfigured() ? "gesetzt" : "FEHLT (echter Versand deaktiviert)"} · Tick-Endpoint ${SMS_TICK_SECRET ? "aktiv" : "aus"}`);
   console.log("");
+  // Auto-SMS jede Minute prüfen (plus einmal direkt nach dem Start).
+  const tick = () => runSmsTick("interval").catch((e) => console.error("SMS-Prüfung fehlgeschlagen:", e && e.message));
+  tick();
+  setInterval(tick, 60 * 1000).unref?.();
 });

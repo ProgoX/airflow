@@ -251,8 +251,8 @@ die App aktivieren. SSL in konsoleH einschalten.
      (sonst Konflikt auf Port 3000).
 3. Im Browser **Strg+F5**.
 
-Der Neustart aus Schritt 2 ist nur nötig, wenn sich `server/server.js` oder
-`src/boardLogic.js` geändert haben. Bei reinen Frontend-Änderungen genügen
+Der Neustart aus Schritt 2 ist nur nötig, wenn sich etwas unter `server/`,
+`src/boardLogic.js` oder `src/smsLogic.js` geändert hat. Bei reinen Frontend-Änderungen genügen
 `npm run build` + Strg+F5.
 
 ### Andere Deployment-Varianten
@@ -263,6 +263,85 @@ wurden aus dem Repo entfernt; sie liegen bei Bedarf noch in der Git-History
 pausierte Branch `php-webhosting` mit einem PHP-Backend und HTTP-Polling statt
 WebSocket – **Achtung:** dieser Branch zweigt bei `v3.6.1` ab und enthält
 keine der oben genannten Sicherheits-Härtungen.
+
+## SMS (LOX24)
+
+Fluggäste können per SMS über [LOX24](https://doc.lox24.eu) benachrichtigt
+werden – **manuell** pro Buchung („SMS senden" an der Buchung, mit Vorlage
+oder Freitext) und **automatisch** nach Regeln. Alles wird unter
+*Zahnrad → SMS-Benachrichtigung* eingestellt und ist auf allen Geräten sofort
+synchron (Rolle Dispatch oder Admin).
+
+* **Testmodus (Standard: AN):** Es wird **kein** API-Aufruf gemacht; die SMS
+  wird nur protokolliert und an der Buchung mit „TEST" angezeigt.
+* **Auto-SMS (Standard: AUS):** Ein Server-Intervall prüft jede Minute alle
+  wartenden Buchungen gegen die aktiven Regeln – immer gegen die **aktuell
+  berechnete Slotzeit**, nicht die ursprünglich gebuchte.
+  * *X Minuten vor Slot* (Standardregel: 10 Min).
+  * *Slot verschoben um mehr als Y Minuten* – nur, wenn zu dieser Buchung
+    schon eine SMS rausging.
+  * Jede Regel feuert höchstens **einmal pro Buchung**. Test- und Echtversand
+    zählen getrennt: nach dem Umschalten auf echten Versand bekommt eine
+    Buchung die echte SMS, auch wenn vorher schon eine Test-SMS protokolliert
+    wurde.
+* **Platzhalter** in Regeln und Vorlagen: `{name}`, `{zeit}`, `{flugzeug}`,
+  `{minuten}` (bei „Verschiebung" die Verschiebung, sonst Minuten bis zum
+  Slot). Die Vorschau zeigt Zeichen und SMS-Teile (160 Zeichen, mehrteilig
+  153; mit Sonderzeichen außerhalb GSM 70/67).
+* **Einwilligung:** Nummer und Häkchen „SMS-Benachrichtigung OK" werden bei
+  der Buchung erfasst. Ohne Häkchen keine automatische SMS (manuell ist
+  möglich). Ungültige Nummern werden abgelehnt, nicht gesendet; `0171…` wird
+  zu `+49171…`.
+* **Protokoll:** Versandvermerke (Zeit, Regel/manuell, Text, Status
+  Test/echt/Fehler) stehen in `data/board.json` unter `smsLog`. Jeder Eintrag
+  wird **vor** dem API-Aufruf gespeichert – nach einem Neustart geht nichts
+  doppelt raus. Ins `audit.log` kommen weder Nummer noch Text.
+* **Datenschutz:** Telefonnummern und SMS-Protokoll werden **am Folgetag
+  automatisch gelöscht** (Stichtag 00:00 Uhr deutscher Zeit), beim
+  Tagesabschluss sofort.
+
+### Umgebungsvariablen für SMS
+
+| Variable          | Bedeutung |
+| ----------------- | --------- |
+| `LOX24_API_TOKEN` | API-Key (v2) aus dem LOX24-Konto, Format `<Kundennummer>:<Key>`. Nur hier – nie ins Repo, ins Frontend oder in `board.json`. Fehlt sie, ist echter Versand deaktiviert (das Board zeigt eine Warnung); der Testmodus funktioniert trotzdem. |
+| `SMS_TICK_SECRET` | Langes Zufalls-Secret für den Cron-Endpoint `/api/sms/tick`. Ohne die Variable ist der Endpoint abgeschaltet (404). |
+
+In konsoleH unter *Node.js-Konfiguration* der Subdomain eintragen und die App
+neu starten. Beim Start steht im Log z. B.:
+
+```
+SMS (LOX24): Testmodus · Auto-SMS AUS · Token gesetzt · Tick-Endpoint aktiv
+```
+
+### Optional: Cronjob in konsoleH
+
+Schläft die Node-App auf dem Webhosting (kein Besucher → Prozess pausiert),
+läuft auch das Minuten-Intervall nicht. Dann einen Cronjob anlegen, der jede
+Minute den Tick auslöst – er macht dieselbe Prüfung wie das Intervall und weckt
+die App dabei auf:
+
+```bash
+curl -fsS -X POST -H "X-SMS-Tick-Secret: <SMS_TICK_SECRET>" https://airflow.akaflieg-freiburg.de/api/sms/tick
+```
+
+Kann der Cronjob nur eine URL aufrufen, geht auch
+`https://airflow.akaflieg-freiburg.de/api/sms/tick?secret=<SMS_TICK_SECRET>` –
+dann steht das Secret allerdings in Server-Logs, deshalb ist der Header
+vorzuziehen. Antwort z. B. `{"ok":true,"due":1,"sent":1,"test":true}`.
+Falsche Secrets werden nach 8 Fehlversuchen für 15 Minuten gesperrt.
+
+### Umschalten auf echten Versand
+
+1. `LOX24_API_TOKEN` in konsoleH setzen, App neu starten; im Log muss
+   „Token gesetzt" stehen.
+2. Absendername prüfen (max. 11 Zeichen, nur Buchstaben/Ziffern/Leerzeichen).
+3. Eine manuelle SMS an die eigene Nummer im **Testmodus** prüfen (Text,
+   Zeichenzahl), dann *Testmodus* ausschalten (Sicherheitsabfrage) und eine
+   echte SMS an die eigene Nummer schicken. An der Buchung muss
+   „ECHT · GESENDET" erscheinen, bei Fehlern steht der LOX24-Grund daneben
+   (z. B. `402 Guthaben aufgebraucht`).
+4. Erst dann *Auto-SMS nach Regeln* einschalten.
 
 ## Daten & Backup
 
@@ -290,7 +369,9 @@ keine der oben genannten Sicherheits-Härtungen.
 
 ```
 src/RundflugBoard.jsx   Browser-Client (UI, WebSocket, W&B-Berechnung, Druck)
-src/boardLogic.js       geteilter Reducer + Seed-Flotte (Client & Server)
+src/boardLogic.js       geteilter Reducer + Seed-Flotte + Slot-Berechnung (Client & Server)
+src/smsLogic.js         geteilte SMS-Logik: Nummern, Platzhalter, Regeln, Löschfrist
+server/sms.js           LOX24-Versand (nur Server, Token aus Env)
 src/main.jsx            Einstiegspunkt
 server/server.js        Express + WebSocket-Sync, Auth, Rollen, JSON-Persistenz
 app.cjs                 CommonJS-Startwrapper für konsoleH

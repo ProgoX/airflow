@@ -23,21 +23,103 @@ export const seedFleet = () =>
 /* ------------------------------------------------------------------ *
  *  Anzeige-Konfiguration (Titel, Untertitel, Copyright) – geteilt    *
  * ------------------------------------------------------------------ */
+/* SMS-Einstellungen (LOX24). Testmodus ist ab Werk AN, Auto-SMS AUS:
+   ohne bewusstes Umschalten geht nie eine echte SMS raus. Platzhalter
+   siehe src/smsLogic.js. */
+export const DEFAULT_SMS = {
+  auto: false,
+  dryRun: true,
+  sender: "Akaflieg",
+  rules: [
+    { id: "r-vorher-10", name: "10 Min vorher", type: "before", minutes: 10, active: true,
+      text: "Hallo {name}, Ihr Rundflug mit {flugzeug} startet in ca. {minuten} Min. (gegen {zeit} Uhr). Bitte kommen Sie zum Briefing-Punkt." },
+  ],
+  templates: [
+    { id: "t-briefing", name: "Bitte zum Briefing", text: "Hallo {name}, bitte kommen Sie jetzt zum Briefing-Punkt. Ihr Flugzeug: {flugzeug}." },
+    { id: "t-verspaetung", name: "Verspätung", text: "Hallo {name}, Ihr Rundflug verschiebt sich leider. Neue Zeit: ca. {zeit} Uhr ({flugzeug})." },
+  ],
+};
+
 export const DEFAULT_CONFIG = {
   title: "Rundflug-Dispatch",
   subtitle: "Open Airport Freiburg",
   eventName: "",
   autoPrint: true,
+  sms: DEFAULT_SMS,
 };
-export const CONFIG_ACTIONS = ["setConfig"];
+
+/* SMS-Konfiguration immer vollständig – eine ältere board.json oder ein
+   Teil-Patch darf keine fehlenden Listen hinterlassen. */
+export const smsConfig = (config) => {
+  const s = (config && config.sms) || {};
+  return {
+    ...DEFAULT_SMS, ...s,
+    rules: Array.isArray(s.rules) ? s.rules : DEFAULT_SMS.rules,
+    templates: Array.isArray(s.templates) ? s.templates : DEFAULT_SMS.templates,
+  };
+};
+
+export const CONFIG_ACTIONS = ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate"];
 export const isConfigAction = (t) => CONFIG_ACTIONS.includes(t);
+
+/* Regel/Vorlage anlegen oder ersetzen (per id) bzw. entfernen. Eigene
+   Aktionen statt setConfig mit der ganzen Liste: zwei Geräte, die
+   gleichzeitig verschiedene Regeln bearbeiten, überschreiben sich nicht. */
+const upsert = (list, item) => (list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item]);
+const withSms = (config, fn) => ({ ...config, sms: fn(smsConfig(config)) });
+
 export function applyConfig(config, a) {
   switch (a && a.type) {
     case "setConfig":
       return { ...config, ...(a.patch || {}) };
+    case "setSms": {
+      // Nur die Allgemein-Felder; Regeln/Vorlagen laufen über eigene Aktionen.
+      const p = a.patch || {};
+      const patch = {};
+      if ("auto" in p) patch.auto = !!p.auto;
+      if ("dryRun" in p) patch.dryRun = !!p.dryRun;
+      if ("sender" in p) patch.sender = String(p.sender || "").slice(0, 15);
+      return withSms(config, (s) => ({ ...s, ...patch }));
+    }
+    case "saveSmsRule":
+      return a.rule && a.rule.id ? withSms(config, (s) => ({ ...s, rules: upsert(s.rules, a.rule) })) : config;
+    case "removeSmsRule":
+      return withSms(config, (s) => ({ ...s, rules: s.rules.filter((r) => r.id !== a.ruleId) }));
+    case "saveSmsTemplate":
+      return a.template && a.template.id ? withSms(config, (s) => ({ ...s, templates: upsert(s.templates, a.template) })) : config;
+    case "removeSmsTemplate":
+      return withSms(config, (s) => ({ ...s, templates: s.templates.filter((t) => t.id !== a.templateId) }));
     default:
       return config;
   }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Slot-Zeiten – geteilt, damit der Server für die Auto-SMS exakt so
+ *  rechnet wie das Board. Sperrzeiten sind "HH:MM" in Ortszeit; der
+ *  Server setzt dafür TZ=Europe/Berlin (siehe server.js).
+ * ------------------------------------------------------------------ */
+export const hmToMs = (hm, baseNow) => { const [h, m] = (hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
+
+export function blockRanges(ac, nowMs) {
+  return (ac.blocks || [])
+    .map((b) => ({ id: b.id, reason: b.reason, s: hmToMs(b.start, nowMs), e: hmToMs(b.end, nowMs) }))
+    .filter((b) => b.e > b.s && b.e > nowMs)
+    .sort((a, b) => a.s - b.s);
+}
+
+/* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
+   (backlogStarts) und wann der nächste ganz freie Slot beginnt (next). */
+export function slotTimes(ac, nowMs) {
+  if (ac.status === "aus") return { backlogStarts: [], next: null };
+  const cycle = (ac.cycleMin || 40) * 60000;
+  const blocks = blockRanges(ac, nowMs);
+  const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
+  let t = nowMs;
+  if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
+  const backlogStarts = [];
+  for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
+  return { backlogStarts, next: clear(t) };
 }
 
 /* ------------------------------------------------------------------ *
