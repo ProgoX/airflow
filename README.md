@@ -82,6 +82,7 @@ Dasselbe gilt für jeden neu angelegten Benutzer.
 | **admin**      | alles, inkl. Flotte/W&B bearbeiten, Benutzerverwaltung, Zurücksetzen, Anwesenheitsliste |
 | **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
 | **groundcrew** | Flugstatus (Briefing → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
+| **spotter**    | nur Flugstatus „Gestartet“ und „Gelandet“ setzen – sonst nichts (kein Briefing, kein Buchen, kein außer Betrieb) |
 | **kasse**      | buchen und Passagiere bearbeiten – **kein** Flugstatus |
 | **viewer**     | nur zusehen |
 

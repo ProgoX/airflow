@@ -53,7 +53,7 @@ const verifyPwd = (pwd, stored) => {
 /* ================================================================== */
 /*  Benutzer-Persistenz                                               */
 /* ================================================================== */
-const VALID_ROLES = ["admin", "dispatch", "groundcrew", "kasse", "viewer"];
+const VALID_ROLES = ["admin", "dispatch", "groundcrew", "spotter", "kasse", "viewer"];
 const USERNAME_MIN = 3, USERNAME_MAX = 32;
 const USERS_BAK = USERS_FILE + ".bak";
 // Prozesseindeutig: laufen zwei Server gleichzeitig an, schreiben sie nicht in dieselbe
@@ -337,8 +337,9 @@ const ACTION_RIGHTS = {
   removeBacklog:   ["dispatch", "kasse"],
   // Flug-Status / Betrieb (auch Groundcrew)
   pullToBriefing:  ["dispatch", "groundcrew"],
-  takeoff:         ["dispatch", "groundcrew"],
-  land:            ["dispatch", "groundcrew"],
+  // Spotter (Beobachter am Platz) darf nur Start und Landung melden.
+  takeoff:         ["dispatch", "groundcrew", "spotter"],
+  land:            ["dispatch", "groundcrew", "spotter"],
   cancelActive:    ["dispatch", "groundcrew"],
   toggleAus:       ["dispatch", "groundcrew"],
   // Nur Dispatch
