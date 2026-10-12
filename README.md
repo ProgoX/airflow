@@ -27,7 +27,7 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 ## Funktionsumfang
 
 * **Live-Board** mit frei konfigurierbarer Flotte und eindeutigen Status:
-  FREI · BRIEFING · IN DER LUFT · AUSSER BETRIEB. Jeder Übergabepunkt = ein Tap.
+  FREI · BRIEFING · GEBOARDED · IN DER LUFT · AUSSER BETRIEB. Jeder Übergabepunkt = ein Tap.
   Mitgeliefert ist eine **Beispiel-Flotte** (D-KEWW, D-EICC) – W&B-Werte vor
   dem Echtbetrieb durch POH / Wägebericht ersetzen.
 * **Farbkodierung** pro Flieger (Rot, Orange, Gelb, Grün, Blau, Lila, Pink,
@@ -41,16 +41,19 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 * **Sitzverteilung manuell ändern** (nur Dispatch/Admin): im Detail-Dialog
   über „Sitze" – für Gruppen im Backlog und im Briefing, nicht mehr in der
   Luft. Das geht ausdrücklich **auch gegen W&B**: dann ist eine bewusste
-  Bestätigung nötig, die Gruppe und die Kachel werden rot markiert (der
+  Bestätigung nötig, die Gruppe wird in der Detail-Ansicht rot markiert (der
   Beladeplan bleibt ohne Vermerk), und der Server protokolliert Benutzer,
   Zuordnung und CG im Audit-Log. „Automatisch" stellt den Vorschlag wieder
   her. Wer Gäste dazubucht, entfernt oder die Gruppe verschiebt, bekommt
   wieder die automatische Verteilung.
 * **Buchung** mit Pflichtfeldern: Ticketnummer, Name, Gewicht und Kind-Flag
-  **je Gast**, dazu ein optionaler Kommentar. Dazubuchen zu bestehenden
+  **je Gast**, dazu ein optionaler Kommentar. Jede **Ticketnummer** darf nur
+  einmal vergeben sein – geprüft gegen wartende, aktive und an diesem Tag
+  schon geflogene Gäste (im Formular und noch einmal vom Server). Dazubuchen zu bestehenden
   Gruppen ist nur im **Backlog** möglich – Flieger im Briefing oder in der
   Luft lassen sich nicht mehr auffüllen.
-* **Flugablauf** Briefing → Start → Landung, mit **Überfälligkeits-Warnung**
+* **Flugablauf** Briefing → Geboarded → Start → Landung. „Geboarded“ (Gäste
+  sitzen im Flieger) setzt die Groundcrew; erst danach erscheint „Gestartet“. Mit **Überfälligkeits-Warnung**
   (Flug länger als Umlaufzeit + 5 min).
 * **Nächster freier Slot** pro Flieger aus Umlaufzeit (Standard 40 min) +
   Backlog. **Sperrzeiten** pro Flieger (z. B. Tankstopp) mit Schnell-Buttons
@@ -60,8 +63,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   Rückseite mit Haftungsbeschränkungserklärung und einem eigenen
   Unterschriftsfeld je Gast (Kind-Hinweis für Erziehungsberechtigte).
   Auto-Druck beim Wechsel ins Briefing ist in den Einstellungen abschaltbar.
+  Bucht die **Kasse** direkt ins Briefing, wird nicht gedruckt – den
+  Beladeplan druckt die Groundcrew über die Detail-Ansicht.
 * **Statistik** je Flieger (Flüge, Gäste, Kinder) und **Detailstatistik-CSV**
-  mit Zeitstempeln je Flugabschnitt (Buchung / Briefing / Start / Landung)
+  mit Zeitstempeln je Flugabschnitt (Buchung / Briefing / Geboarded / Start / Landung)
   sowie Durchschnittszeiten.
 * **Tagesabschluss (DSGVO):** exportiert alle Daten und löscht anschließend
   Buchungen, Sperren, Statistik und Protokoll – Flotte, W&B und Einstellungen
@@ -85,7 +90,7 @@ Dasselbe gilt für jeden neu angelegten Benutzer.
 | -------------- | ---- |
 | **admin**      | alles, inkl. Flotte/W&B bearbeiten, Benutzerverwaltung, Zurücksetzen, Anwesenheitsliste |
 | **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
-| **groundcrew** | Flugstatus (Briefing → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
+| **groundcrew** | Flugstatus (Briefing → Geboarded → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
 | **spotter**    | nur Flugstatus „Gestartet“ und „Gelandet“ setzen – sonst nichts (kein Briefing, kein Buchen, kein außer Betrieb) |
 | **kasse**      | buchen und Passagiere bearbeiten – **kein** Flugstatus |
 | **viewer**     | nur zusehen |
