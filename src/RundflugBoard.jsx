@@ -173,6 +173,25 @@ const REJECT_TEXT = {
   error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
 };
 
+/* Farbkodierung der Flieger: Gäste und Groundcrew finden den Flieger über
+   die Farbe (Fahne/Schild am Abstellplatz). Mehrere Flieger dürfen dieselbe
+   Farbe haben. Gespeichert wird der Schlüssel, nicht der Farbwert. */
+const AIRCRAFT_COLORS = {
+  rot:    { label: "Rot",    hex: "#EF4444" },
+  orange: { label: "Orange", hex: "#F97316" },
+  gelb:   { label: "Gelb",   hex: "#FACC15" },
+  gruen:  { label: "Grün",   hex: "#22C55E" },
+  blau:   { label: "Blau",   hex: "#3B82F6" },
+  lila:   { label: "Lila",   hex: "#A855F7" },
+  pink:   { label: "Pink",   hex: "#EC4899" },
+  weiss:  { label: "Weiß",   hex: "#F8FAFC" },
+};
+function ColorDot({ color, size = 14 }) {
+  const c = AIRCRAFT_COLORS[color];
+  if (!c) return null;
+  return <span className="rb-color-dot" title={`Farbe: ${c.label}`} aria-label={`Farbe ${c.label}`} style={{ background: c.hex, width: size, height: size }} />;
+}
+
 const ROLE_META = {
   admin:    { label: "Admin",    color: "#F0506E", Icon: Shield },
   dispatch: { label: "Dispatch", color: "#22D3EE", Icon: Plane },
@@ -898,7 +917,7 @@ function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onP
       <button className="rb-strip-body" onClick={onOpen}>
         <div className="rb-strip-top">
           <div className="rb-reg-wrap">
-            <span className="rb-reg">{ac.reg}</span>
+            <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
             <span className="rb-type">{ac.type} · {cap} {cap === 1 ? "Gast" : "Gäste"}{ac.example && <em className="rb-ex"> · Beispiel</em>}</span>
           </div>
           <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
@@ -2144,6 +2163,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFl
           cycleMin: a.cycleMin || 40, cycleStartTs: a.cycleStartTs || null,
           flights: a.flights || 0, guestsFlown: a.guestsFlown || 0, childrenFlown: a.childrenFlown || 0, flightLog: Array.isArray(a.flightLog) ? a.flightLog : [],
           example: !!a.example, wb: a.wb || {},
+          ...(a.color ? { color: a.color } : {}),
         }));
         if (confirm(`Flotte importieren? Die aktuelle Flotte (${fleet.length}) wird durch ${norm.length} Flieger ersetzt.`)) {
           onImportFleet(norm); setEditId(null);
@@ -2319,6 +2339,17 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
           <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} disabled={readOnly} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
           <div className="rb-field"><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} disabled={readOnly} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></div>
         </div>
+        <div className="rb-field">
+          <label>Farbe (Abstellplatz / Briefing-Treffpunkt)</label>
+          <div className="rb-color-pick">
+            <button type="button" className={"rb-color-opt" + (!AIRCRAFT_COLORS[d.color] ? " on" : "")} disabled={readOnly} onClick={() => set("color", "")}>keine</button>
+            {Object.entries(AIRCRAFT_COLORS).map(([k, c]) => (
+              <button key={k} type="button" className={"rb-color-opt" + (d.color === k ? " on" : "")} disabled={readOnly} onClick={() => set("color", k)} title={c.label}>
+                <ColorDot color={k} /> {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="rb-field" style={{ maxWidth: 220 }}>
           <label>Umlaufzeit / Slot (min)</label>
           <input type="number" min="5" value={d.cycleMin ?? 40} disabled={readOnly} onChange={(e) => set("cycleMin", e.target.value)} />
@@ -2436,6 +2467,12 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-color-dot{display:inline-block;flex:none;border-radius:50%;margin-right:7px;vertical-align:middle;position:relative;top:-2px;box-shadow:0 0 0 2px rgba(0,0,0,.35),0 0 0 3px rgba(255,255,255,.25);}
+.rb-color-pick{display:flex;flex-wrap:wrap;gap:6px;}
+.rb-color-opt{display:inline-flex;align-items:center;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:6px 10px;font-size:12.5px;cursor:pointer;}
+.rb-color-opt .rb-color-dot{margin-right:6px;top:0;}
+.rb-color-opt.on{border-color:#22D3EE;box-shadow:0 0 0 1px #22D3EE inset;font-weight:700;}
+.rb-color-opt:disabled{opacity:.6;cursor:default;}
 .rb-sms-box{margin-top:8px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--raised);}
 .rb-sms-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--txt);font-family:var(--font-mono);}
 .rb-sms-ok{font-size:11px;font-weight:700;}

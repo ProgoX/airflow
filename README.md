@@ -30,6 +30,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   FREI · BRIEFING · IN DER LUFT · AUSSER BETRIEB. Jeder Übergabepunkt = ein Tap.
   Mitgeliefert ist eine **Beispiel-Flotte** (D-KEWW, D-EICC) – W&B-Werte vor
   dem Echtbetrieb durch POH / Wägebericht ersetzen.
+* **Farbkodierung** pro Flieger (Rot, Orange, Gelb, Grün, Blau, Lila, Pink,
+  Weiß) als Punkt neben dem Kennzeichen – damit Gäste beim Briefing am
+  richtigen Platz stehen und die Groundcrew sie findet. Mehrere Flieger dürfen
+  dieselbe Farbe haben. Einstellen im Flieger-Editor (Admin).
 * **Weight & Balance** pro Flieger (MTOW, Leermasse, Pilotgewicht, Sprit, Sitze
   mit Hebelarmen, CG-Grenzen). Die Buchung zeigt automatisch nur die Flieger,
   die bei den eingegebenen Gästegewichten masse- **und** schwerpunktmäßig
