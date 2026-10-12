@@ -86,17 +86,29 @@ Erststart-Login **admin / admin**. Der Server erzwingt danach einen
 **Passwortwechsel** (min. 8 Zeichen) – erst danach ist das Board nutzbar.
 Dasselbe gilt für jeden neu angelegten Benutzer.
 
+Standardbelegung (im Betrieb änderbar, siehe unten):
+
 | Rolle          | Darf |
 | -------------- | ---- |
 | **admin**      | alles, inkl. Flotte/W&B bearbeiten, Benutzerverwaltung, Zurücksetzen, Anwesenheitsliste |
 | **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
 | **groundcrew** | Flugstatus (Briefing → Geboarded → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
 | **spotter**    | nur Flugstatus „Gestartet“ und „Gelandet“ setzen – sonst nichts (kein Briefing, kein Buchen, kein außer Betrieb) |
-| **kasse**      | buchen und Passagiere bearbeiten – **kein** Flugstatus |
+| **kasse**      | buchen, Passagiere bearbeiten, Beladeplan drucken, SMS senden – **kein** Flugstatus |
 | **viewer**     | nur zusehen |
 
-Die Rechte stehen als explizite Tabelle in `server/server.js` (`ACTION_RIGHTS`)
-und werden **serverseitig** durchgesetzt – die UI blendet nur zusätzlich aus.
+**Rechte im Betrieb ändern:** Benutzerverwaltung → Reiter **Rechte** (nur Admin).
+Eine Tabelle „Recht × Rolle“ mit Häkchen – z. B. „Geboarded setzen“, „Start &
+Landung melden“, „Buchen & Gäste bearbeiten“, „Sperrzeiten“, „SMS senden“. Jede
+Änderung gilt **sofort auf allen Geräten**, wird in `data/board.json`
+(`config.rights`) gespeichert und mit der vollständigen neuen Tabelle im
+`audit.log` protokolliert. „Standard wiederherstellen“ setzt alles auf die
+obige Belegung zurück. Fest beim Admin bleiben: Flotte/W&B, Benutzer,
+Tagesabschluss, Zurücksetzen und die Rechte-Tabelle selbst.
+
+Die Zuordnung Aktion → Recht und die Standardbelegung stehen in
+`src/boardLogic.js` (`ACTION_CAP`, `DEFAULT_RIGHTS`). Durchgesetzt wird
+**serverseitig** – die UI blendet nur zusätzlich aus.
 
 Benutzernamen werden beim Anlegen getrimmt, müssen 3–32 Zeichen haben und dürfen
 – unabhängig von Groß-/Kleinschreibung – nicht doppelt vorkommen.

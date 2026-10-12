@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig, usedTickets, normTicket } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 
@@ -384,7 +384,8 @@ function LoginPage({ onLogin }) {
 /* ================================================================== */
 /*  User Management Modal (Admin only)                                */
 /* ================================================================== */
-function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
+function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChangePassword }) {
+  const [tab, setTab] = useState("users"); // "users" | "rights"
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState({ username: "", password: "", role: "dispatch" });
   const [error, setError] = useState("");
@@ -424,6 +425,11 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
 
   return (
     <Modal onClose={onClose} title="Benutzerverwaltung" wide accent="#F0506E">
+      <div className="rb-seg" style={{ marginBottom: 16 }}>
+        <button className={tab === "users" ? "on" : ""} onClick={() => setTab("users")}>Benutzer</button>
+        <button className={tab === "rights" ? "on" : ""} onClick={() => setTab("rights")}>Rechte</button>
+      </div>
+      {tab === "rights" ? <RightsEditor cfg={cfg} onSetRights={onSetRights} /> : <>
       <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
 
         {/* Bestehende Benutzer */}
@@ -477,9 +483,10 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
           {error && <div className="rb-login-error" style={{ marginTop: 8 }}><AlertTriangle size={14} /> {error}</div>}
         </div>
       </div>
+      </>}
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Schließen</button>
-        <button className="rb-go" disabled={loading || !form.username || !form.password} onClick={create}><Plus size={16} /> Anlegen</button>
+        {tab === "users" && <button className="rb-go" disabled={loading || !form.username || !form.password} onClick={create}><Plus size={16} /> Anlegen</button>}
       </div>
     </Modal>
   );
@@ -488,6 +495,59 @@ function UserManagementModal({ currentUserId, onClose, onChangePassword }) {
 /* ================================================================== */
 /*  Change Password Modal                                             */
 /* ================================================================== */
+/* ================================================================== */
+/*  Rechte-Tabelle (nur Admin): welche Rolle darf was                 */
+/*  Jeder Klick gilt sofort für alle Geräte – der Server setzt die    */
+/*  Tabelle durch und protokolliert jede Änderung im Audit-Log.       */
+/* ================================================================== */
+function RightsEditor({ cfg, onSetRights }) {
+  const rights = rightsConfig(cfg);
+  const changed = (key) => rights[key].join() !== RIGHT_ROLES.filter((r) => DEFAULT_RIGHTS[key].includes(r)).join();
+  const anyChanged = CAPABILITIES.some(({ key }) => changed(key));
+  const toggle = (key, role, on) => {
+    const next = on ? [...rights[key], role] : rights[key].filter((r) => r !== role);
+    onSetRights({ [key]: next });
+  };
+  const reset = () => { if (confirm("Alle Rechte auf den Standard zurücksetzen?")) onSetRights(DEFAULT_RIGHTS); };
+  return (
+    <div className="rb-form">
+      <p className="rb-hint" style={{ margin: 0 }}>
+        Änderungen gelten <b>sofort auf allen Geräten</b>. Admin darf immer alles; Flotte/W&B, Benutzer, Tagesabschluss,
+        Zurücksetzen und diese Rechte bleiben beim Admin.
+      </p>
+      <div className="rb-rights-wrap">
+        <table className="rb-rights">
+          <thead>
+            <tr>
+              <th>Recht</th>
+              {RIGHT_ROLES.map((r) => { const m = ROLE_META[r] || ROLE_META.viewer; return <th key={r} style={{ color: m.color }}>{m.label}</th>; })}
+            </tr>
+          </thead>
+          <tbody>
+            {CAPABILITIES.map(({ key, label, hint }) => (
+              <tr key={key}>
+                <td>
+                  <span className="rb-rights-label">{label}{changed(key) && <em className="rb-rights-changed"> · geändert</em>}</span>
+                  <span className="rb-rights-hint">{hint}</span>
+                </td>
+                {RIGHT_ROLES.map((r) => (
+                  <td key={r} className="rb-rights-cell">
+                    <input type="checkbox" aria-label={`${label}: ${(ROLE_META[r] || {}).label || r}`}
+                      checked={rights[key].includes(r)} onChange={(e) => toggle(key, r, e.target.checked)} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <button className="rb-secondary" disabled={!anyChanged} onClick={reset}><RotateCcw size={15} /> Standard wiederherstellen</button>
+      </div>
+    </div>
+  );
+}
+
 function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: selfChange }) {
   const [cur, setCur] = useState("");
   const [pw, setPw] = useState("");
@@ -584,10 +644,11 @@ function Board() {
   const wsRef = useRef(null);
   const queueRef = useRef([]);
 
-  const canDispatch = role === "admin" || role === "dispatch";
-  const canBook = canDispatch || role === "kasse";
-  const canOperate = canDispatch || role === "groundcrew"; // Flug-Status ändern
-  const canFly = canOperate || role === "spotter";          // nur „Gestartet“ / „Gelandet“
+  // Was diese Rolle darf, steht in der Rechte-Tabelle (config.rights, vom
+  // Admin im Betrieb änderbar). Der Server prüft dieselbe Tabelle.
+  const perm = {};
+  for (const { key } of CAPABILITIES) perm[key] = canDo(cfg, role, key);
+  const canSettings = role === "admin" || perm.texts || perm.sms;
 
   // Auth: check sessionStorage on first load
   useEffect(() => {
@@ -673,7 +734,7 @@ function Board() {
     const ac = fleet.find((a) => a.id === id);
     const grp = ac ? (gId ? ac.backlog.find((x) => x.id === gId) : ac.backlog[0]) : null;
     pullToBriefing(id, gId);
-    if (cfg.autoPrint !== false) printForBriefing(ac, grp);
+    if (perm.print && cfg.autoPrint !== false) printForBriefing(ac, grp);
   };
   const board = (id) => dispatch({ type: "board", acId: id, ts: Date.now() });
   const takeoff = (id) => dispatch({ type: "takeoff", acId: id, ts: Date.now() });
@@ -749,7 +810,7 @@ function Board() {
   const slotSizes = Array.from({ length: Math.min(Math.max(0, ...fleet.map(capOf)), 6) }, (_, i) => i + 1);
 
   const smsCfg = smsConfig(cfg);
-  const smsCtx = { log: smsLog, cfg: smsCfg, status: smsStatus, canSend: canBook, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
+  const smsCtx = { log: smsLog, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
   const smsTarget = smsFor ? (() => { const a0 = fleet.find((x) => x.id === smsFor.acId); const g0 = a0 && (a0.active && a0.active.id === smsFor.groupId ? a0.active : (a0.backlog || []).find((x) => x.id === smsFor.groupId)); return g0 ? { ac: a0, g: g0 } : null; })() : null;
 
   return (
@@ -764,7 +825,7 @@ function Board() {
           <div className="rb-brand-mark"><Plane size={20} strokeWidth={2} /></div>
           <div><h1>{cfg.title || "Rundflug-Dispatch"}</h1><p>{cfg.subtitle || ""}</p></div>
         </div>
-        {canBook && (
+        {perm.book && (
           <button className="rb-primary" onClick={() => setBooking(true)}><Plus size={18} /> Neue Buchung</button>
         )}
         <div className="rb-stats">
@@ -818,7 +879,7 @@ function Board() {
           <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
             <roleMeta.Icon size={13} />{username}
           </span>
-          {canDispatch && (
+          {canSettings && (
             <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
           )}
           {role === "admin" && (
@@ -837,7 +898,7 @@ function Board() {
         </div>
       )}
 
-      {canDispatch && !smsCfg.dryRun && smsStatus && !smsStatus.tokenConfigured && (
+      {perm.sms && !smsCfg.dryRun && smsStatus && !smsStatus.tokenConfigured && (
         <div className="rb-rejected" role="alert">
           <AlertTriangle size={15} /> SMS: Echter Versand ist eingestellt, aber LOX24_API_TOKEN ist auf dem Server nicht gesetzt – es werden keine SMS verschickt.
         </div>
@@ -846,15 +907,14 @@ function Board() {
       {view === "board" ? (
         <main className="rb-grid">
           {fleet.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={role} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
+            <Strip key={ac.id} ac={ac} role={role} perm={perm}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
-                if (ac.status === "frei" && ac.backlog.length) { if (canOperate) pullToBriefingPrint(ac.id); return; }
-                if (canOperate && ac.status === "briefing") return board(ac.id);
-                if (canFly && ac.status === "boarded") return takeoff(ac.id);
-                if (canFly && ac.status === "luft") return land(ac.id);
-                if (!canOperate) return;
-                if (ac.status === "aus") return toggleAus(ac.id);
+                if (ac.status === "frei" && ac.backlog.length) { if (perm.briefing) pullToBriefingPrint(ac.id); return; }
+                if (perm.board && ac.status === "briefing") return board(ac.id);
+                if (perm.fly && ac.status === "boarded") return takeoff(ac.id);
+                if (perm.fly && ac.status === "luft") return land(ac.id);
+                if (perm.aus && ac.status === "aus") return toggleAus(ac.id);
               }} />
           ))}
         </main>
@@ -868,14 +928,14 @@ function Board() {
             startNow(id, g);
             // Die Kasse druckt nicht: den Beladeplan holt die Groundcrew selbst (Detail → „Beladeplan“).
             const ac = fleet.find((a) => a.id === id);
-            if (role !== "kasse" && cfg.autoPrint !== false) printForBriefing(ac, g);
+            if (role !== "kasse" && perm.print && cfg.autoPrint !== false) printForBriefing(ac, g);
             setBooking(false);
           }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
+        <DetailModal ac={detail} fleet={fleet} role={role} perm={perm}
           onClose={() => setDetailId(null)}
           onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
@@ -885,10 +945,10 @@ function Board() {
           onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
       {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} isAdmin={role === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={role === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
-        <UserManagementModal currentUserId={userId} onClose={() => setShowUsers(false)}
+        <UserManagementModal currentUserId={userId} cfg={cfg} onSetRights={(rights) => dispatch({ type: "setRights", rights })} onClose={() => setShowUsers(false)}
           onChangePassword={(uid, un) => { setShowUsers(false); setChangePwFor({ userId: uid, username: un }); }} />
       )}
       {changePwFor && (
@@ -902,7 +962,7 @@ function Board() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onPrimary }) {
+function Strip({ ac, role, perm, onOpen, onPrimary }) {
   const s = STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
@@ -917,9 +977,10 @@ function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onP
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
   // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
-  // Spotter: nur Start und Landung – kein „Gäste holen“, „Geboarded“ oder „In Betrieb“.
-  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canOperate)
-    : (ac.status === "boarded" || ac.status === "luft") ? canFly : canOperate);
+  // Der Knopf erscheint nur, wenn die Rolle den nächsten Schritt darf (Rechte-Tabelle).
+  const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && perm.briefing)
+    : ac.status === "briefing" ? perm.board
+    : (ac.status === "boarded" || ac.status === "luft") ? perm.fly : perm.aus);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -1566,7 +1627,7 @@ function SeatingModal({ ac, group, onClose, onConfirm }) {
 /*  takt des Board-Ticks. Alles aus dem früheren Closure kommt daher  */
 /*  als Prop herein.                                                  */
 /* ================================================================== */
-function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canFly, canBook,
+function GroupRow({ g, isActive, canEditPassengers, ac, perm,
   onPrint, onMove, onSeating, onRemovePassenger, onBoard, onTakeoff, onLand, onCancel }) {
   const passengers = groupPassengers(g);
   return (
@@ -1606,7 +1667,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
       <SeatingNote g={g} />
       {isActive && ac.status === "luft" && g.takeoffTs && <div className="rb-air" style={{ marginTop: 8 }}><Clock size={14} /> {elapsed(g.takeoffTs)} unterwegs</div>}
       <div className="rb-detail-actions">
-        {(canBook || canOperate) && (
+        {perm.print && (
           <button className="rb-mini" onClick={() => onPrint(g)} title="Beladeplan für den Piloten drucken">
             <Printer size={14} /> Beladeplan
           </button>
@@ -1614,14 +1675,14 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
         {/* Eine Gruppe in der Luft wird nicht verschoben – sie kann nur
             landen. Im Briefing (kein Flug stattgefunden) und für
             Backlog-Gruppen bleibt „Verschieben" erhalten. */}
-        {canDispatch && !(isActive && ac.status === "luft") && Array.isArray(ac.wb?.seats) && ac.wb.seats.length > 1 && (
+        {perm.move && !(isActive && ac.status === "luft") && Array.isArray(ac.wb?.seats) && ac.wb.seats.length > 1 && (
           <button className="rb-mini" title="Sitzverteilung manuell ändern" onClick={() => onSeating({
             where: isActive ? "active" : "backlog", groupId: isActive ? undefined : g.id
           })}>
             <Armchair size={14} /> Sitze
           </button>
         )}
-        {canDispatch && !(isActive && ac.status === "luft") && (
+        {perm.move && !(isActive && ac.status === "luft") && (
           <button className="rb-mini" onClick={() => onMove({
             where: isActive ? "active" : "backlog", group: g, groupId: isActive ? undefined : g.id
           })}>
@@ -1629,16 +1690,16 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
           </button>
         )}
         {/* Briefing → Geboarded (Groundcrew) → Gestartet (auch Spotter) */}
-        {isActive && canOperate && ac.status === "briefing" && (
+        {isActive && perm.board && ac.status === "briefing" && (
           <button className="rb-go" onClick={onBoard}><Check size={16} /> Geboarded</button>
         )}
-        {isActive && canFly && ac.status === "boarded" && (
+        {isActive && perm.fly && ac.status === "boarded" && (
           <button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
         )}
-        {isActive && canOperate && (ac.status === "briefing" || ac.status === "boarded") && (
+        {isActive && perm.briefing && (ac.status === "briefing" || ac.status === "boarded") && (
           <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button>
         )}
-        {isActive && canFly && ac.status === "luft" && (
+        {isActive && perm.fly && ac.status === "luft" && (
           <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
         )}
       </div>
@@ -1649,7 +1710,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
+function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
   onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const s = STATUS[ac.status];
@@ -1700,8 +1761,8 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook
           <h4>Aktiver Flug</h4>
           {a ? (
             <div className="rb-active-card">
-              <GroupRow g={a} isActive={true} canEditPassengers={canBook}
-                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
+              <GroupRow g={a} isActive={true} canEditPassengers={perm.book}
+                ac={ac} perm={perm}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
@@ -1722,20 +1783,19 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook
                   <span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span>
                 </div>
                 <div className="rb-bl-act">
-                  {canOperate && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
-                  {canDispatch && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
-                  {!canDispatch && canBook && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
+                  {perm.briefing && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
+                  {perm.book && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                 </div>
               </div>
-              <GroupRow g={g} isActive={false} canEditPassengers={canBook}
-                ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
+              <GroupRow g={g} isActive={false} canEditPassengers={perm.book}
+                ac={ac} perm={perm}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ))}
         </div>
 
-        {canDispatch && (
+        {perm.blocks && (
           <div className="rb-block">
             <h4>Sperrzeiten</h4>
             {ranges.length === 0 && <div className="rb-empty2">Keine Sperrzeiten.</div>}
@@ -1771,7 +1831,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook
         )}
 
         <div className="rb-modal-foot">
-          {canOperate && <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>}
+          {perm.aus && <button className="rb-ghost" onClick={onToggleAus} disabled={!!a && ac.status !== "aus"}><Power size={15} /> {ac.status === "aus" ? "In Betrieb" : "Außer Betrieb"}</button>}
           <button className="rb-secondary" onClick={onClose}>Schließen</button>
         </div>
       </Modal>
@@ -2108,7 +2168,7 @@ function BookingsView({ fleet, onOpen }) {
   );
 }
 
-function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
@@ -2208,7 +2268,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFl
   return (
     <>
     <Modal onClose={onClose} title="Flotte & Weight-and-Balance" wide>
-      <div className="rb-cfg-block">
+      {perm.texts && <div className="rb-cfg-block">
         <h4 style={{ margin: "0 0 10px" }}>Anzeige & Texte</h4>
         <div className="rb-split">
           <div className="rb-field"><label>Titel</label>
@@ -2227,8 +2287,8 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFl
             <Check size={15} /> Texte speichern
           </button>
         </div>
-      </div>
-      <SmsSettings cfg={cfg} onAction={onSmsAction} />
+      </div>}
+      {perm.sms && <SmsSettings cfg={cfg} onAction={onSmsAction} />}
       <div className="rb-cfg-block">
         <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
         <div className="rb-io-row">
@@ -2479,6 +2539,17 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-rights-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:11px;}
+.rb-rights{width:100%;border-collapse:collapse;font-size:13px;}
+.rb-rights th{position:sticky;top:0;background:var(--panel);font-size:11.5px;text-transform:uppercase;letter-spacing:.03em;padding:9px 8px;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap;}
+.rb-rights th:first-child{text-align:left;}
+.rb-rights td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle;}
+.rb-rights tr:last-child td{border-bottom:none;}
+.rb-rights-label{display:block;font-weight:700;color:var(--txt);}
+.rb-rights-hint{display:block;font-size:11.5px;color:var(--txt3);margin-top:2px;}
+.rb-rights-changed{color:#F5B544;font-style:normal;font-weight:600;font-size:11px;}
+.rb-rights-cell{text-align:center;}
+.rb-rights-cell input{width:18px;height:18px;cursor:pointer;}
 .rb-color-dot{display:inline-block;flex:none;border-radius:50%;margin-right:7px;vertical-align:middle;position:relative;top:-2px;box-shadow:0 0 0 2px rgba(0,0,0,.35),0 0 0 3px rgba(255,255,255,.25);}
 .rb-color-pick{display:flex;flex-wrap:wrap;gap:6px;}
 .rb-color-opt{display:inline-flex;align-items:center;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:6px 10px;font-size:12.5px;cursor:pointer;}

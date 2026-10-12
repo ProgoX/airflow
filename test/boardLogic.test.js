@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import {
   applyAction, applyConfig, seedFleet, uid, seat,
   DEFAULT_FLEET, DEFAULT_CONFIG, CONFIG_ACTIONS, isConfigAction, AIRCRAFT_EDITABLE_KEYS,
-  pickEditableAircraft, duplicateTickets,
+  pickEditableAircraft, duplicateTickets, mayPerformAction, can, rightsConfig, RIGHT_ROLES, DEFAULT_RIGHTS, ADMIN_ONLY_ACTIONS,
 } from "../src/boardLogic.js";
 import {
   TS, aircraft, applyPure, block, briefingFleet, byId, flyingFleet, flyingMismatchFleet,
@@ -55,7 +55,7 @@ describe("Grundlagen", () => {
   });
 
   test("isConfigAction() erkennt nur die Konfigurationsaktionen", () => {
-    assert.deepStrictEqual(CONFIG_ACTIONS, ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate"]);
+    assert.deepStrictEqual(CONFIG_ACTIONS, ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate", "setRights"]);
     assert.equal(isConfigAction("setConfig"), true);
     assert.equal(isConfigAction("startNow"), false);
   });
@@ -1065,5 +1065,65 @@ describe("duplicateTickets", () => {
   test("leere Tickets und fehlende Gruppe sind kein Duplikat", () => {
     assert.deepStrictEqual(duplicateTickets([], { id: "n", passengers: pax("", "") }), []);
     assert.deepStrictEqual(duplicateTickets([], undefined), []);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Rechte-Tabelle (vom Admin im Betrieb änderbar)
+ * ------------------------------------------------------------------ */
+describe("Rechte", () => {
+  const BISHER = {
+    addBacklog: ["dispatch", "kasse"], startNow: ["dispatch", "kasse"], addPassenger: ["dispatch", "kasse"],
+    removePassenger: ["dispatch", "kasse"], removeBacklog: ["dispatch", "kasse"],
+    pullToBriefing: ["dispatch", "groundcrew"], board: ["dispatch", "groundcrew"],
+    takeoff: ["dispatch", "groundcrew", "spotter"], land: ["dispatch", "groundcrew", "spotter"],
+    cancelActive: ["dispatch", "groundcrew"], toggleAus: ["dispatch", "groundcrew"],
+    moveGroup: ["dispatch"], setSeating: ["dispatch"], addBlock: ["dispatch"], removeBlock: ["dispatch"],
+    setConfig: ["dispatch"], setSms: ["dispatch"], saveSmsRule: ["dispatch"], removeSmsRule: ["dispatch"],
+    saveSmsTemplate: ["dispatch"], removeSmsTemplate: ["dispatch"],
+  };
+
+  test("Standard entspricht genau den bisher festen Rechten", () => {
+    for (const [type, roles] of Object.entries(BISHER)) {
+      for (const r of RIGHT_ROLES) assert.equal(mayPerformAction(DEFAULT_CONFIG, r, type), roles.includes(r), `${r} / ${type}`);
+    }
+  });
+
+  test("Admin darf alles Bekannte, Admin-Aktionen nur er, Unbekanntes niemand", () => {
+    for (const t of ADMIN_ONLY_ACTIONS) {
+      assert.equal(mayPerformAction(DEFAULT_CONFIG, "admin", t), true, t);
+      for (const r of RIGHT_ROLES) assert.equal(mayPerformAction(DEFAULT_CONFIG, r, t), false, `${r} / ${t}`);
+    }
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "admin", "takeoff"), true);
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "admin", "gibtsnicht"), false);
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "dispatch", "gibtsnicht"), false);
+  });
+
+  test("setRights ändert nur die genannten Rechte und wirkt sofort", () => {
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setRights", rights: { board: ["dispatch", "groundcrew", "kasse"] } });
+    assert.equal(mayPerformAction(c, "kasse", "board"), true);
+    assert.equal(mayPerformAction(c, "kasse", "takeoff"), false);
+    assert.deepStrictEqual(rightsConfig(c).fly, DEFAULT_RIGHTS.fly);
+    const ohne = applyConfig(c, { type: "setRights", rights: { fly: ["dispatch"] } });
+    assert.equal(mayPerformAction(ohne, "spotter", "land"), false);
+  });
+
+  test("setRights verwirft unbekannte Rechte, Admin-Rolle und Unsinn", () => {
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setRights", rights: { book: ["kasse", "admin", "hacker"], superpower: ["viewer"], fly: "alle" } });
+    assert.deepStrictEqual(rightsConfig(c).book, ["kasse"]);
+    assert.equal("superpower" in c.rights, false);
+    assert.deepStrictEqual(rightsConfig(c).fly, DEFAULT_RIGHTS.fly);
+  });
+
+  test("setConfig kann Rechte und SMS-Einstellungen nicht überschreiben", () => {
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { title: "X", rights: { sms: ["viewer"] }, sms: { dryRun: false } } });
+    assert.equal(c.title, "X");
+    assert.deepStrictEqual(c.rights, DEFAULT_CONFIG.rights);
+    assert.equal(c.sms.dryRun, true);
+  });
+
+  test("ältere board.json ohne rights bekommt den Standard", () => {
+    assert.deepStrictEqual(rightsConfig({ title: "alt" }), DEFAULT_RIGHTS);
+    assert.equal(can({ title: "alt" }, "kasse", "book"), true);
   });
 });
