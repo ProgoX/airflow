@@ -507,7 +507,7 @@ describe("AIRCRAFT_EDITABLE_KEYS", () => {
 
   test("enthält genau die editierbaren Felder", () => {
     assert.deepStrictEqual([...AIRCRAFT_EDITABLE_KEYS].sort(),
-      ["cycleMin", "example", "pilotName", "pilotPhone", "reg", "type", "wb"]);
+      ["color", "cycleMin", "example", "pilotName", "pilotPhone", "reg", "type", "wb"]);
   });
 
   test("enthält keinen Schlüssel des Betriebszustands", () => {
@@ -523,7 +523,7 @@ describe("AIRCRAFT_EDITABLE_KEYS", () => {
     for (const k of betriebszustand) {
       assert.ok(!(k in payload), `norm() darf ${k} nicht mitschicken`);
     }
-    assert.deepStrictEqual(Object.keys(payload).sort(), ["cycleMin", "example", "id", "pilotName", "pilotPhone", "reg", "type", "wb"].sort());
+    assert.deepStrictEqual(Object.keys(payload).sort(), ["color", "cycleMin", "example", "id", "pilotName", "pilotPhone", "reg", "type", "wb"].sort());
   });
 });
 
@@ -972,5 +972,27 @@ describe("applyConfig", () => {
     const config = { ...DEFAULT_CONFIG };
     assert.equal(applyConfig(config, { type: "gibtEsNicht" }), config);
     assert.equal(applyConfig(config, null), config);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Farbkodierung der Flieger
+ * ------------------------------------------------------------------ */
+describe("Flieger-Farbe", () => {
+  test("saveAircraft speichert die Farbe, mehrere Flieger dürfen dieselbe haben", () => {
+    let fleet = briefingFleet();
+    const [a, b] = fleet;
+    fleet = applyAction(fleet, { type: "saveAircraft", ac: { ...pickEditableAircraft(a), color: "blau" } });
+    fleet = applyAction(fleet, { type: "saveAircraft", ac: { ...pickEditableAircraft(b), color: "blau" } });
+    assert.equal(byId(fleet, a.id).color, "blau");
+    assert.equal(byId(fleet, b.id).color, "blau");
+    // Betriebszustand bleibt unberührt
+    assert.equal(byId(fleet, a.id).status, a.status);
+    assert.deepStrictEqual(byId(fleet, a.id).active, a.active);
+  });
+
+  test("pickEditableAircraft reicht die Farbe durch, ohne Farbe bleibt sie leer", () => {
+    assert.equal(pickEditableAircraft(aircraft("X", { color: "rot" })).color, "rot");
+    assert.equal(pickEditableAircraft(aircraft("X")).color, undefined);
   });
 });

@@ -131,7 +131,7 @@ export function slotTimes(ac, nowMs) {
  *  Payload in WBEditor.norm(), damit beide Seiten nicht auseinander-
  *  laufen; ein alter Tab mit Vollobjekt ist damit unschädlich.
  * ------------------------------------------------------------------ */
-export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb"];
+export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb", "color"];
 
 /* Zahl-Helfer, geteilt mit dem Client (RundflugBoard importiert ihn von
  * hier): leere und ungültige Eingaben werden zu 0, damit aus einem
