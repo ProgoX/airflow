@@ -40,13 +40,84 @@ export const DEFAULT_SMS = {
   ],
 };
 
+/* ------------------------------------------------------------------ *
+ *  Rechte je Rolle – im Betrieb vom Admin änderbar (Benutzerverwaltung
+ *  → Rechte). Ein Recht bündelt die Aktionen, die fachlich zusammen-
+ *  gehören. Admin darf immer alles; Flotte/W&B, Benutzer, Tagesabschluss,
+ *  Zurücksetzen und die Rechte selbst bleiben fest beim Admin.
+ *  Die Standardbelegung entspricht genau den bisher festen Rechten.
+ * ------------------------------------------------------------------ */
+export const RIGHT_ROLES = ["dispatch", "groundcrew", "spotter", "kasse", "viewer"];
+export const CAPABILITIES = [
+  { key: "book",     label: "Buchen & Gäste bearbeiten",   hint: "Neue Buchung, Direkt ins Briefing, dazubuchen, Gäste/Gruppen entfernen" },
+  { key: "briefing", label: "Gäste ins Briefing holen",    hint: "„Gäste holen“, „Briefing →“, „Zurück in Backlog“" },
+  { key: "board",    label: "Geboarded setzen",            hint: "Gäste sitzen im Flieger" },
+  { key: "fly",      label: "Start & Landung melden",      hint: "„Gestartet“, „Gelandet“" },
+  { key: "aus",      label: "Außer Betrieb setzen",        hint: "Flieger außer / wieder in Betrieb nehmen" },
+  { key: "print",    label: "Beladeplan drucken",          hint: "Drucken über die Detail-Ansicht und beim Gäste holen" },
+  { key: "move",     label: "Gruppen & Sitze umsetzen",    hint: "Gruppe auf anderen Flieger verschieben, Sitzverteilung ändern" },
+  { key: "blocks",   label: "Sperrzeiten",                 hint: "Flieger zeitweise sperren, z. B. Tankstopp" },
+  { key: "smsSend",  label: "SMS an Gäste senden",         hint: "Manuelle SMS an einer Buchung" },
+  { key: "sms",      label: "SMS-Einstellungen",           hint: "Auto-SMS, Testmodus, Regeln, Vorlagen" },
+  { key: "texts",    label: "Anzeige-Texte & Druck",       hint: "Titel, Untertitel, Veranstaltung, automatischer Druck" },
+];
+export const DEFAULT_RIGHTS = {
+  book:     ["dispatch", "kasse"],
+  briefing: ["dispatch", "groundcrew"],
+  board:    ["dispatch", "groundcrew"],
+  fly:      ["dispatch", "groundcrew", "spotter"],
+  aus:      ["dispatch", "groundcrew"],
+  print:    ["dispatch", "groundcrew", "kasse"],
+  move:     ["dispatch"],
+  blocks:   ["dispatch"],
+  smsSend:  ["dispatch", "kasse"],
+  sms:      ["dispatch"],
+  texts:    ["dispatch"],
+};
+/* Welche Board-Aktion gehört zu welchem Recht. Was hier fehlt, darf nur
+   der Admin (siehe ADMIN_ONLY_ACTIONS) – unbekannte Aktionen niemand. */
+export const ACTION_CAP = {
+  addBacklog: "book", startNow: "book", addPassenger: "book", removePassenger: "book", removeBacklog: "book",
+  pullToBriefing: "briefing", cancelActive: "briefing",
+  board: "board",
+  takeoff: "fly", land: "fly",
+  toggleAus: "aus",
+  moveGroup: "move", setSeating: "move",
+  addBlock: "blocks", removeBlock: "blocks",
+  setConfig: "texts",
+  setSms: "sms", saveSmsRule: "sms", removeSmsRule: "sms", saveSmsTemplate: "sms", removeSmsTemplate: "sms",
+};
+export const ADMIN_ONLY_ACTIONS = ["saveAircraft", "createAircraft", "removeAircraft", "reset", "importFleet", "endOfDay", "setRights"];
+
+/* Rechte-Tabelle immer vollständig und sauber: nur bekannte Rechte,
+   nur konfigurierbare Rollen; fehlende Rechte nehmen den Standard. */
+export const rightsConfig = (config) => {
+  const r = (config && config.rights) || {};
+  const out = {};
+  for (const { key } of CAPABILITIES) {
+    out[key] = Array.isArray(r[key]) ? RIGHT_ROLES.filter((x) => r[key].includes(x)) : [...DEFAULT_RIGHTS[key]];
+  }
+  return out;
+};
+export const can = (config, role, cap) => role === "admin" || rightsConfig(config)[cap]?.includes(role) === true;
+export function mayPerformAction(config, role, type) {
+  if (role === "admin") return ADMIN_ONLY_ACTIONS.includes(type) || type in ACTION_CAP;
+  const cap = ACTION_CAP[type];
+  return !!cap && can(config, role, cap);
+}
+
 export const DEFAULT_CONFIG = {
   title: "Rundflug-Dispatch",
   subtitle: "Open Airport Freiburg",
   eventName: "",
   autoPrint: true,
   sms: DEFAULT_SMS,
+  rights: DEFAULT_RIGHTS,
 };
+/* Nur diese Felder ändert setConfig. Vorher wurde jeder Schlüssel
+   übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
+   Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
+export const TEXT_CONFIG_KEYS = ["title", "subtitle", "eventName", "autoPrint"];
 
 /* SMS-Konfiguration immer vollständig – eine ältere board.json oder ein
    Teil-Patch darf keine fehlenden Listen hinterlassen. */
@@ -59,7 +130,7 @@ export const smsConfig = (config) => {
   };
 };
 
-export const CONFIG_ACTIONS = ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate"];
+export const CONFIG_ACTIONS = ["setConfig", "setSms", "saveSmsRule", "removeSmsRule", "saveSmsTemplate", "removeSmsTemplate", "setRights"];
 export const isConfigAction = (t) => CONFIG_ACTIONS.includes(t);
 
 /* Regel/Vorlage anlegen oder ersetzen (per id) bzw. entfernen. Eigene
@@ -70,8 +141,21 @@ const withSms = (config, fn) => ({ ...config, sms: fn(smsConfig(config)) });
 
 export function applyConfig(config, a) {
   switch (a && a.type) {
-    case "setConfig":
-      return { ...config, ...(a.patch || {}) };
+    case "setConfig": {
+      const p = a.patch || {};
+      const patch = {};
+      for (const k of TEXT_CONFIG_KEYS) if (k in p) patch[k] = p[k];
+      return { ...config, ...patch };
+    }
+    case "setRights": {
+      // a.rights: { <recht>: [rollen] } – nur die genannten Rechte ändern sich.
+      const cur = rightsConfig(config);
+      const p = (a && a.rights) || {};
+      for (const { key } of CAPABILITIES) {
+        if (Array.isArray(p[key])) cur[key] = RIGHT_ROLES.filter((x) => p[key].includes(x));
+      }
+      return { ...config, rights: cur };
+    }
     case "setSms": {
       // Nur die Allgemein-Felder; Regeln/Vorlagen laufen über eigene Aktionen.
       const p = a.patch || {};

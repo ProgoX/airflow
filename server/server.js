@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
@@ -326,49 +326,11 @@ function persistNow() {
 /* ================================================================== */
 /*  Rollen-Gating für Board-Aktionen                                  */
 /* ================================================================== */
-/* Welche Rolle darf welche Aktion ausführen? Admin darf immer alles.
+/* Welche Rolle darf welche Aktion ausführen, steht in der Rechte-Tabelle
+   (config.rights, im Betrieb vom Admin änderbar; Standard und Zuordnung
+   Aktion → Recht in src/boardLogic.js). Admin darf immer alles.
    Unbekannte Aktionen werden abgelehnt (sicher per Default). */
-const ACTION_RIGHTS = {
-  // Buchen / Passagiere bearbeiten
-  addBacklog:      ["dispatch", "kasse"],
-  startNow:        ["dispatch", "kasse"],
-  addPassenger:    ["dispatch", "kasse"],
-  removePassenger: ["dispatch", "kasse"],
-  removeBacklog:   ["dispatch", "kasse"],
-  // Flug-Status / Betrieb (auch Groundcrew)
-  pullToBriefing:  ["dispatch", "groundcrew"],
-  // Spotter (Beobachter am Platz) darf nur Start und Landung melden.
-  board:           ["dispatch", "groundcrew"],   // Gäste sitzen im Flieger
-  takeoff:         ["dispatch", "groundcrew", "spotter"],
-  land:            ["dispatch", "groundcrew", "spotter"],
-  cancelActive:    ["dispatch", "groundcrew"],
-  toggleAus:       ["dispatch", "groundcrew"],
-  // Nur Dispatch
-  moveGroup:       ["dispatch"],
-  setSeating:      ["dispatch"],   // Sitzverteilung manuell, auch gegen W&B
-  addBlock:        ["dispatch"],
-  removeBlock:     ["dispatch"],
-  // Anzeige-Texte
-  setConfig:       ["dispatch"],
-  // SMS-Einstellungen
-  setSms:            ["dispatch"],
-  saveSmsRule:       ["dispatch"],
-  removeSmsRule:     ["dispatch"],
-  saveSmsTemplate:   ["dispatch"],
-  removeSmsTemplate: ["dispatch"],
-  // Nur Admin
-  saveAircraft:    [],
-  createAircraft:  [],
-  removeAircraft:  [],
-  reset:           [],
-  importFleet:     [],
-  endOfDay:        [],
-};
-function mayPerform(role, type) {
-  if (role === "admin") return true;
-  const allowed = ACTION_RIGHTS[type];
-  return Array.isArray(allowed) && allowed.includes(role);
-}
+const mayPerform = (role, type) => mayPerformAction(state.config, role, type);
 
 /* ================================================================== */
 /*  HTTP / REST                                                       */
@@ -556,7 +518,6 @@ app.put("/api/users/:id/password", auth, (req, res) => {
    board.json). Ablauf je SMS: Eintrag "pending" anlegen und SOFORT
    speichern, dann senden, dann Status nachtragen. Ins Audit-Log kommen
    weder Nummer noch Text – das Audit wird nicht am Folgetag gelöscht. */
-const SMS_MANUAL_ROLES = ["admin", "dispatch", "kasse"];
 const SMS_TEXT_MAX = 1530;
 const SMS_TICK_SECRET = (process.env.SMS_TICK_SECRET || "").trim();
 
@@ -623,7 +584,7 @@ async function runSmsTick(source) {
 }
 
 app.post("/api/sms", auth, async (req, res) => {
-  if (!SMS_MANUAL_ROLES.includes(req.user.role)) return res.status(403).json({ error: "Nicht erlaubt" });
+  if (!can(state.config, req.user.role, "smsSend")) return res.status(403).json({ error: "Nicht erlaubt" });
   const { groupId, text } = req.body || {};
   if (typeof groupId !== "string" || typeof text !== "string" || !text.trim()) {
     return res.status(400).json({ error: "Buchung und Text erforderlich" });
@@ -805,6 +766,8 @@ wss.on("connection", (ws) => {
     persist();
     broadcast();
     let extra = {};
+    // Rechte-Änderungen nachvollziehbar: die neue Tabelle steht im Audit-Log.
+    if (m.type === "setRights") extra = { rights: rightsConfig(state.config) };
     if (m.type === "setSeating") {
       // Nachvollziehbarkeit: im Audit steht, ob bewusst gegen W&B verteilt wurde.
       const ac = (state.fleet || []).find((x) => x && x.id === m.acId);
