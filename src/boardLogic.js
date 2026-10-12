@@ -214,6 +214,43 @@ export function seatingFor(wb, weights, seatIdx, pilotW) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Ticketnummern – jede darf am Tag nur einmal vergeben werden.
+ *  Gezählt werden wartende, aktive und schon geflogene Gruppen (das
+ *  Flugprotokoll hält die Tickets einer Gruppe kommagetrennt). Der
+ *  Vergleich ignoriert Groß-/Kleinschreibung und Leerraum.
+ *  duplicateTickets(fleet, group) -> doppelte Nummern (wie eingegeben);
+ *  die Gruppe selbst (gleiche id, z. B. beim Dazubuchen) zählt nicht mit.
+ * ------------------------------------------------------------------ */
+export const normTicket = (t) => String(t == null ? "" : t).trim().toLowerCase();
+const groupTickets = (g) => (g && Array.isArray(g.passengers) && g.passengers.length
+  ? g.passengers.map((p) => p && p.ticket)
+  : String((g && g.ticket) || "").split(","));
+export function usedTickets(fleet, excludeGroupId) {
+  const used = new Set();
+  const add = (t) => { const n = normTicket(t); if (n) used.add(n); };
+  for (const ac of fleet || []) {
+    if (!ac) continue;
+    for (const g of [ac.active, ...(ac.backlog || [])]) {
+      if (g && g.id !== excludeGroupId) groupTickets(g).forEach(add);
+    }
+    for (const fl of ac.flightLog || []) String(fl && fl.ticket || "").split(",").forEach(add);
+  }
+  return used;
+}
+export function duplicateTickets(fleet, group) {
+  if (!group) return [];
+  const used = usedTickets(fleet, group.id);
+  const seen = new Set(), dup = [];
+  for (const t of groupTickets(group)) {
+    const n = normTicket(t);
+    if (!n) continue;
+    if (used.has(n) || seen.has(n)) dup.push(String(t).trim());
+    seen.add(n);
+  }
+  return dup;
+}
+
+/* ------------------------------------------------------------------ *
  *  applyAction(fleet, action) -> neue Flotte (pure)
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
  *  ausgeführt. Aktionen enthalten ts/ids, damit beide gleich rechnen.
@@ -235,6 +272,9 @@ export function applyAction(fleet, a) {
         if (!g) return ac;
         return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, backlog: bl.filter((x) => x.id !== g.id) };
       });
+    case "board":
+      // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
+      return map(a.acId, (ac) => (ac.active && ac.status === "briefing" ? { ...ac, status: "boarded", active: { ...ac.active, boardedTs: a.ts } } : ac));
     case "takeoff":
       return map(a.acId, (ac) => (ac.active ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
     case "land":
@@ -246,6 +286,7 @@ export function applyAction(fleet, a) {
           children: (a0.passengers || []).filter((p) => p && p.child).length,
           createdTs: a0.createdTs || null,
           briefingTs: a0.briefingTs != null ? a0.briefingTs : (ac.cycleStartTs || null),
+          boardedTs: a0.boardedTs || null,
           takeoffTs: a0.takeoffTs || null,
           landTs: a.ts || Date.now(),
           durationMin: a0.durationMin || null,
@@ -259,7 +300,7 @@ export function applyAction(fleet, a) {
         };
       });
     case "cancelActive":
-      return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
+      return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
     case "removeBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
     case "toggleAus":

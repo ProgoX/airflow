@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import {
   applyAction, applyConfig, seedFleet, uid, seat,
   DEFAULT_FLEET, DEFAULT_CONFIG, CONFIG_ACTIONS, isConfigAction, AIRCRAFT_EDITABLE_KEYS,
-  pickEditableAircraft,
+  pickEditableAircraft, duplicateTickets,
 } from "../src/boardLogic.js";
 import {
   TS, aircraft, applyPure, block, briefingFleet, byId, flyingFleet, flyingMismatchFleet,
@@ -232,6 +232,7 @@ describe("land", () => {
       children: 1,
       createdTs: TS.created,
       briefingTs: TS.briefing,
+      boardedTs: null,
       takeoffTs: TS.takeoff,
       landTs: TS.land,
       durationMin: 20,
@@ -994,5 +995,75 @@ describe("Flieger-Farbe", () => {
   test("pickEditableAircraft reicht die Farbe durch, ohne Farbe bleibt sie leer", () => {
     assert.equal(pickEditableAircraft(aircraft("X", { color: "rot" })).color, "rot");
     assert.equal(pickEditableAircraft(aircraft("X")).color, undefined);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Status "Geboarded" (zwischen Briefing und Start)
+ * ------------------------------------------------------------------ */
+describe("board (Geboarded)", () => {
+  test("setzt aus dem Briefing auf boarded und merkt die Zeit", () => {
+    const fleet = applyAction(briefingFleet(), { type: "board", acId: "AC1", ts: TS.takeoff - 60000 });
+    const ac = byId(fleet, "AC1");
+    assert.equal(ac.status, "boarded");
+    assert.equal(ac.active.boardedTs, TS.takeoff - 60000);
+  });
+
+  test("wirkt nicht ohne Briefing (frei, in der Luft)", () => {
+    const frei = makeFleet();
+    assert.deepStrictEqual(applyAction(frei, { type: "board", acId: "AC1", ts: 1 }), frei);
+    const luft = flyingFleet();
+    assert.equal(byId(applyAction(luft, { type: "board", acId: "AC1", ts: 1 }), "AC1").status, "luft");
+  });
+
+  test("Start nach Boarding, Landung schreibt boardedTs ins Protokoll", () => {
+    let fleet = applyAction(briefingFleet(), { type: "board", acId: "AC1", ts: 111 });
+    fleet = applyAction(fleet, { type: "takeoff", acId: "AC1", ts: 222 });
+    assert.equal(byId(fleet, "AC1").status, "luft");
+    fleet = applyAction(fleet, { type: "land", acId: "AC1", ts: 333 });
+    const log = byId(fleet, "AC1").flightLog;
+    assert.equal(log[log.length - 1].boardedTs, 111);
+  });
+
+  test("Zurück in Backlog entfernt boardedTs", () => {
+    let fleet = applyAction(briefingFleet(), { type: "board", acId: "AC1", ts: 111 });
+    fleet = applyAction(fleet, { type: "cancelActive", acId: "AC1", back: true });
+    const ac = byId(fleet, "AC1");
+    assert.equal(ac.status, "frei");
+    assert.equal(ac.backlog[0].boardedTs, undefined);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Ticketnummern eindeutig
+ * ------------------------------------------------------------------ */
+describe("duplicateTickets", () => {
+  const pax = (...t) => t.map((x, i) => ({ name: `P${i}`, weight: 70, ticket: x }));
+  test("erkennt Nummern aus Backlog, aktivem Flug und Flugprotokoll", () => {
+    const fleet = [aircraft("A", {
+      status: "briefing",
+      active: { id: "act", passengers: pax("100") },
+      backlog: [{ id: "bl", passengers: pax("200") }],
+      flightLog: [{ ticket: "300, 301" }],
+    })];
+    for (const t of ["100", "200", "301", " 301 "]) {
+      assert.deepStrictEqual(duplicateTickets(fleet, { id: "neu", passengers: pax(t) }), [t.trim()], t);
+    }
+    assert.deepStrictEqual(duplicateTickets(fleet, { id: "neu", passengers: pax("999") }), []);
+  });
+
+  test("doppelt innerhalb der Gruppe, Groß-/Kleinschreibung egal", () => {
+    assert.deepStrictEqual(duplicateTickets([], { id: "n", passengers: pax("A7", "a7") }), ["a7"]);
+  });
+
+  test("Dazubuchen: eigene Gruppe zählt nicht, neue Nummer darf nicht kollidieren", () => {
+    const fleet = [aircraft("A", { backlog: [{ id: "g", passengers: pax("1") }] })];
+    assert.deepStrictEqual(duplicateTickets(fleet, { id: "g", passengers: pax("1", "2") }), []);
+    assert.deepStrictEqual(duplicateTickets(fleet, { id: "g", passengers: pax("1", "1") }), ["1"]);
+  });
+
+  test("leere Tickets und fehlende Gruppe sind kein Duplikat", () => {
+    assert.deepStrictEqual(duplicateTickets([], { id: "n", passengers: pax("", "") }), []);
+    assert.deepStrictEqual(duplicateTickets([], undefined), []);
   });
 });

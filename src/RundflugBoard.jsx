@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig, usedTickets, normTicket } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 
@@ -15,6 +15,7 @@ import { toCsv } from "./csv.js";
 const STATUS = {
   frei:     { label: "FREI",           color: "#2DD46A", soft: "rgba(45,212,106,.13)" },
   briefing: { label: "BRIEFING",       color: "#22D3EE", soft: "rgba(34,211,238,.13)" },
+  boarded:  { label: "GEBOARDED",      color: "#60A5FA", soft: "rgba(96,165,250,.13)" },
   luft:     { label: "IN DER LUFT",    color: "#8B7CF6", soft: "rgba(139,124,246,.13)" },
   aus:      { label: "AUSSER BETRIEB", color: "#64748B", soft: "rgba(100,116,139,.13)" },
 };
@@ -171,6 +172,7 @@ const REJECT_TEXT = {
   forbidden: "Diese Aktion ist für deine Rolle nicht erlaubt. Der Stand wurde vom Server neu geladen.",
   mustChangePassword: "Erst das Passwort ändern, dann sind Aktionen möglich.",
   error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
+  duplicateTicket: "Eine Ticketnummer ist bereits vergeben. Die Buchung wurde nicht gespeichert.",
 };
 
 /* Farbkodierung der Flieger: Gäste und Groundcrew finden den Flieger über
@@ -259,7 +261,6 @@ const nowHM = () => { const d = new Date(); return `${String(d.getHours()).padSt
 const addMin = (hm, min) => { const [h, m] = hm.split(":").map(Number); const t = new Date(); t.setHours(h, m + min, 0, 0); return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`; };
 const elapsed = (ts) => { const s = Math.max(0, Math.floor((Date.now() - ts) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
-const wColor = (pct) => (pct > 100 ? RED : pct >= 96 ? AMBER : STATUS.frei.color);
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
@@ -674,6 +675,7 @@ function Board() {
     pullToBriefing(id, gId);
     if (cfg.autoPrint !== false) printForBriefing(ac, grp);
   };
+  const board = (id) => dispatch({ type: "board", acId: id, ts: Date.now() });
   const takeoff = (id) => dispatch({ type: "takeoff", acId: id, ts: Date.now() });
   const land = (id) => dispatch({ type: "land", acId: id, ts: Date.now() });
   const cancelActive = (id, back) => dispatch({ type: "cancelActive", acId: id, back });
@@ -768,6 +770,7 @@ function Board() {
         <div className="rb-stats">
           <Stat color={STATUS.frei.color} value={count("frei")} label="frei" />
           <Stat color={STATUS.briefing.color} value={count("briefing")} label="Briefing" />
+          <Stat color={STATUS.boarded.color} value={count("boarded")} label="Geboarded" />
           <Stat color={STATUS.luft.color} value={count("luft")} label="in der Luft" />
           <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} Gäste`} label="Backlog" />
           <div className="rb-counter" title="Geflogene Flüge / transportierte Gäste insgesamt">
@@ -847,7 +850,8 @@ function Board() {
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
                 if (ac.status === "frei" && ac.backlog.length) { if (canOperate) pullToBriefingPrint(ac.id); return; }
-                if (canFly && ac.status === "briefing") return takeoff(ac.id);
+                if (canOperate && ac.status === "briefing") return board(ac.id);
+                if (canFly && ac.status === "boarded") return takeoff(ac.id);
                 if (canFly && ac.status === "luft") return land(ac.id);
                 if (!canOperate) return;
                 if (ac.status === "aus") return toggleAus(ac.id);
@@ -860,14 +864,20 @@ function Board() {
 
       {booking && (
         <BookingModal fleet={fleet} onClose={() => setBooking(false)}
-          onStartNow={(id, g) => { startNow(id, g); const ac = fleet.find((a) => a.id === id); if (cfg.autoPrint !== false) printForBriefing(ac, g); setBooking(false); }}
+          onStartNow={(id, g) => {
+            startNow(id, g);
+            // Die Kasse druckt nicht: den Beladeplan holt die Groundcrew selbst (Detail → „Beladeplan“).
+            const ac = fleet.find((a) => a.id === id);
+            if (role !== "kasse" && cfg.autoPrint !== false) printForBriefing(ac, g);
+            setBooking(false);
+          }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
         <DetailModal ac={detail} fleet={fleet} role={role} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
           onClose={() => setDetailId(null)}
-          onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
+          onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
           onPrint={(g) => printForBriefing(detail, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
@@ -896,20 +906,20 @@ function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onP
   const s = STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
-  const pct = a ? wPct(a.totalKg, a.mtow) : 0;
   const blFreeSeats = (ac.backlog || []).reduce((m, g) => Math.max(m, cap - (g.guests || 0)), 0);
   const showFreeSeats = ac.status === "frei" && cap >= 2 && blFreeSeats > 0;
 
   let actionLabel = null, ActionIcon = Plus;
   if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
-  else if (ac.status === "briefing") { actionLabel = "Gestartet"; ActionIcon = Plane; }
+  else if (ac.status === "briefing") { actionLabel = "Geboarded"; ActionIcon = Check; }
+  else if (ac.status === "boarded") { actionLabel = "Gestartet"; ActionIcon = Plane; }
   else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
   // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
-  // Spotter: nur Start und Landung, kein „Gäste holen“ und kein „In Betrieb“.
+  // Spotter: nur Start und Landung – kein „Gäste holen“, „Geboarded“ oder „In Betrieb“.
   const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && canOperate)
-    : (ac.status === "briefing" || ac.status === "luft") ? canFly : canOperate);
+    : (ac.status === "boarded" || ac.status === "luft") ? canFly : canOperate);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -936,23 +946,7 @@ function Strip({ ac, role, canDispatch, canOperate, canFly, canBook, onOpen, onP
                     <Clock size={14} /> {a.takeoffTs ? elapsed(a.takeoffTs) : "0:00"} unterwegs{od ? <span className="rb-overdue-badge"><AlertTriangle size={11} /> überfällig +{od}′</span> : null}
                   </div>
                 ); })()
-              ) : (
-                <div className="rb-wbline">
-                  <div className="rb-bar">
-                    <div className="rb-bar-fill" style={{ width: Math.min(100, pct) + "%", background: wColor(pct) }} />
-                    <span className="rb-bar-label" style={{ color: wColor(pct) }}>{a.totalKg} / {a.mtow} kg</span>
-                  </div>
-                  {a.seatingManual && a.seatingManual.inLimits === false ? (
-                    <span className="rb-cgchip" title="Sitzverteilung manuell außerhalb der W&B-Grenzen" style={{ color: RED, borderColor: RED + "88" }}>
-                      <AlertTriangle size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "?"} · W&B
-                    </span>
-                  ) : (
-                    <span className="rb-cgchip" style={{ color: STATUS.frei.color, borderColor: STATUS.frei.color + "55" }}>
-                      <Check size={11} /> CG {a.cg != null ? a.cg.toFixed(2) : "ok"}
-                    </span>
-                  )}
-                </div>
-              )}
+              ) : null}
             </>
           ) : (
             <>
@@ -1120,7 +1114,17 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
   const reason = (st) => ({ cap: "Kapazität", weight: "Übergewicht", cg: "Schwerpunkt", incomplete: "W&B fehlt" }[st] || st);
   const isJoin = chosen && chosen.kind === "join";
   const namesOk = names.slice(0, guests).every((n) => (n || "").trim() !== "");
-  const ticketsOk = tickets.slice(0, guests).every((t) => (t || "").trim() !== "");
+  const ticketsFilled = tickets.slice(0, guests).every((t) => (t || "").trim() !== "");
+  // Jede Ticketnummer nur einmal: nicht doppelt im Formular und nicht schon
+  // im Board (wartend, aktiv oder heute schon geflogen). Der Server prüft das
+  // noch einmal und lehnt Doppelte ab.
+  const takenTickets = usedTickets(fleet);
+  const ticketDup = tickets.slice(0, guests).map((t, i) => {
+    const n = normTicket(t);
+    return !!n && (takenTickets.has(n) || tickets.slice(0, guests).some((u, j) => j !== i && normTicket(u) === n));
+  });
+  const ticketsUnique = !ticketDup.some(Boolean);
+  const ticketsOk = ticketsFilled && ticketsUnique;
   const newOk = namesOk && ticketsOk;
 
   return (
@@ -1148,7 +1152,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
                 <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} *`}
                   value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} style={!(names[i] || "").trim() ? { borderColor: RED } : undefined} />
                 <input className="rb-pax-ticket-in" placeholder="Ticket *"
-                  value={tickets[i] || ""} onChange={(e) => { const a = [...tickets]; a[i] = e.target.value; setTickets(a); }} style={!(tickets[i] || "").trim() ? { borderColor: RED } : undefined} />
+                  value={tickets[i] || ""} onChange={(e) => { const a = [...tickets]; a[i] = e.target.value; setTickets(a); }} style={!(tickets[i] || "").trim() || ticketDup[i] ? { borderColor: RED } : undefined} title={ticketDup[i] ? "Ticketnummer bereits vergeben" : undefined} />
                 <input className="rb-pax-w-in" type="number" inputMode="numeric" min="1" placeholder="kg"
                   value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
                 <label className="rb-kid-check"><input type="checkbox" checked={!!kids[i]}
@@ -1159,7 +1163,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
           </div>
         </div>
 
-        {(!ticketsOk || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
+        {(!ticketsFilled || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
+        {!ticketsUnique && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Ticketnummer bereits vergeben: {tickets.slice(0, guests).filter((_, i) => ticketDup[i]).map((t) => t.trim()).join(", ")}</div>}
 
         <div className="rb-split">
           <div className="rb-field">
@@ -1272,13 +1277,13 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
         {isJoin ? (
-          <button className="rb-go" disabled={!chosen || !namesOk || !ticketsOk} title={(!namesOk || !ticketsOk) ? "Name und Ticketnummer je Gast sind Pflicht" : ""} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
+          <button className="rb-go" disabled={!chosen || !namesOk || !ticketsOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : (!namesOk || !ticketsOk) ? "Name und Ticketnummer je Gast sind Pflicht" : ""} onClick={() => onAddToGroup(chosen.ac.id, chosen.where, chosen.groupId, makeJoinGroup())}>
             <UserPlus size={16} /> {guests === 1 ? "Person dazubuchen" : "Personen dazubuchen"}
           </button>
         ) : (
           <>
-            <button className="rb-secondary" disabled={!chosen || !newOk} title={!newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+            <button className="rb-secondary" disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
           </>
         )}
       </div>
@@ -1562,7 +1567,7 @@ function SeatingModal({ ac, group, onClose, onConfirm }) {
 /*  als Prop herein.                                                  */
 /* ================================================================== */
 function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate, canFly, canBook,
-  onPrint, onMove, onSeating, onRemovePassenger, onTakeoff, onLand, onCancel }) {
+  onPrint, onMove, onSeating, onRemovePassenger, onBoard, onTakeoff, onLand, onCancel }) {
   const passengers = groupPassengers(g);
   return (
     <div>
@@ -1623,9 +1628,15 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
             <ArrowLeftRight size={14} /> Verschieben
           </button>
         )}
-        {isActive && canFly && ac.status === "briefing" && (
-          <><button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
-          {canOperate && <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button>}</>
+        {/* Briefing → Geboarded (Groundcrew) → Gestartet (auch Spotter) */}
+        {isActive && canOperate && ac.status === "briefing" && (
+          <button className="rb-go" onClick={onBoard}><Check size={16} /> Geboarded</button>
+        )}
+        {isActive && canFly && ac.status === "boarded" && (
+          <button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
+        )}
+        {isActive && canOperate && (ac.status === "briefing" || ac.status === "boarded") && (
+          <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button>
         )}
         {isActive && canFly && ac.status === "luft" && (
           <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
@@ -1638,7 +1649,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, canDispatch, canOperate,
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook, onClose, onTakeoff, onLand, onCancel, onPull,
+function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
   onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const s = STATUS[ac.status];
@@ -1692,7 +1703,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook
               <GroupRow g={a} isActive={true} canEditPassengers={canBook}
                 ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
-                onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
+                onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
         </div>
@@ -1719,7 +1730,7 @@ function DetailModal({ ac, fleet, role, canDispatch, canOperate, canFly, canBook
               <GroupRow g={g} isActive={false} canEditPassengers={canBook}
                 ac={ac} canDispatch={canDispatch} canOperate={canOperate} canFly={canFly} canBook={canBook}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
-                onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
+                onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
             </div>
           ))}
         </div>
@@ -2048,16 +2059,17 @@ function SmsSettings({ cfg, onAction }) {
 }
 
 function BookingsView({ fleet, onOpen }) {
-  const rank = { luft: 0, briefing: 1, backlog: 2 };
+  const rank = { luft: 0, boarded: 1, briefing: 2, backlog: 3 };
   const bookings = [];
   fleet.forEach((ac) => {
-    if (ac.active) bookings.push({ ac, g: ac.active, kind: ac.status === "luft" ? "luft" : "briefing" });
+    if (ac.active) bookings.push({ ac, g: ac.active, kind: ac.status === "luft" ? "luft" : ac.status === "boarded" ? "boarded" : "briefing" });
     (ac.backlog || []).forEach((g) => bookings.push({ ac, g, kind: "backlog" }));
   });
   bookings.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.ac.reg.localeCompare(b.ac.reg)));
   const kindMeta = {
     luft: { label: "in der Luft", color: STATUS.luft.color },
     briefing: { label: "Briefing", color: STATUS.briefing.color },
+    boarded: { label: "Geboarded", color: STATUS.boarded.color },
     backlog: { label: "Backlog", color: AMBER },
   };
   return (
@@ -2120,13 +2132,13 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFl
     const ds = (ts) => { if (!ts) return ""; const d = new Date(ts); return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`; };
     const mins = (x, y) => (x != null && y != null && y >= x) ? (y - x) / 60000 : null;
     const fmt = (m) => m == null ? "" : m.toFixed(1).replace(".", ",");
-    const rows = [["Kennzeichen", "Typ", "Datum", "Ticket", "Gruppe", "Gäste", "Kinder", "Buchung", "Briefing", "Start", "Landung", "Wartezeit (min)", "Briefing (min)", "Flug (min)", "Gesamt (min)"]];
+    const rows = [["Kennzeichen", "Typ", "Datum", "Ticket", "Gruppe", "Gäste", "Kinder", "Buchung", "Briefing", "Geboarded", "Start", "Landung", "Wartezeit (min)", "Briefing (min)", "Flug (min)", "Gesamt (min)"]];
     const acc = {};
     fleet.forEach((ac) => {
       (ac.flightLog || []).forEach((fl) => {
         const wait = mins(fl.createdTs, fl.briefingTs), brief = mins(fl.briefingTs, fl.takeoffTs), fly = mins(fl.takeoffTs, fl.landTs), tot = mins(fl.createdTs, fl.landTs);
         rows.push([ac.reg, ac.type, ds(fl.landTs || fl.createdTs), fl.ticket || "", fl.label || "", fl.guests || 0, fl.children || 0,
-          hm(fl.createdTs), hm(fl.briefingTs), hm(fl.takeoffTs), hm(fl.landTs), fmt(wait), fmt(brief), fmt(fly), fmt(tot)]);
+          hm(fl.createdTs), hm(fl.briefingTs), hm(fl.boardedTs), hm(fl.takeoffTs), hm(fl.landTs), fmt(wait), fmt(brief), fmt(fly), fmt(tot)]);
         const A = acc[ac.id] || (acc[ac.id] = { reg: ac.reg, type: ac.type, n: 0, w: 0, cw: 0, b: 0, cb: 0, f: 0, cf: 0, t: 0, ct: 0 });
         A.n++;
         if (wait != null) { A.w += wait; A.cw++; }
@@ -2156,7 +2168,7 @@ function FleetModal({ fleet, cfg, isAdmin, onSaveConfig, onSmsAction, onImportFl
         if (!arr || !arr.length) { alert("Keine gültige Flotte in der Datei gefunden."); return; }
         const norm = arr.map((a) => ({
           id: a.id || uid(), reg: a.reg || "D-?", type: a.type || "Unbekannt",
-          status: ["frei", "briefing", "luft", "aus"].includes(a.status) ? a.status : "frei",
+          status: ["frei", "briefing", "boarded", "luft", "aus"].includes(a.status) ? a.status : "frei",
           active: a.active || null,
           backlog: Array.isArray(a.backlog) ? a.backlog : [],
           blocks: Array.isArray(a.blocks) ? a.blocks : [],
@@ -2615,11 +2627,6 @@ const CSS = `
 .rb-grp-meta{font-family:var(--font-mono);font-size:12px;color:var(--txt2);}
 .rb-empty{color:var(--txt3);font-size:13px;font-style:italic;padding-top:5px;}
 .rb-air{display:flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:13px;color:var(--txt);margin-top:5px;}
-.rb-wbline{display:flex;align-items:center;gap:8px;margin-top:6px;}
-.rb-bar{position:relative;height:18px;background:rgba(255,255,255,.06);border-radius:6px;overflow:hidden;flex:1;}
-.rb-bar-fill{position:absolute;left:0;top:0;bottom:0;border-radius:6px;transition:width .3s;}
-.rb-bar-label{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-family:var(--font-mono);font-size:11px;font-weight:700;}
-.rb-cgchip{display:inline-flex;align-items:center;gap:3px;font-family:var(--font-mono);font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;flex:0 0 auto;}
 .rb-strip-foot{display:flex;align-items:center;gap:10px;margin-top:auto;flex-wrap:wrap;}
 .rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
 .rb-slot{display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 8px;}

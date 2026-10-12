@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
@@ -338,6 +338,7 @@ const ACTION_RIGHTS = {
   // Flug-Status / Betrieb (auch Groundcrew)
   pullToBriefing:  ["dispatch", "groundcrew"],
   // Spotter (Beobachter am Platz) darf nur Start und Landung melden.
+  board:           ["dispatch", "groundcrew"],   // Gäste sitzen im Flieger
   takeoff:         ["dispatch", "groundcrew", "spotter"],
   land:            ["dispatch", "groundcrew", "spotter"],
   cancelActive:    ["dispatch", "groundcrew"],
@@ -787,6 +788,10 @@ wss.on("connection", (ws) => {
        ganzen Prozess beendet und damit das Board für alle Tablets. */
     // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
     if (m.type === "setSeating") m.by = u.username;
+    // Ticketnummern sind eindeutig – auch wenn ein Client die Prüfung umgeht.
+    if ((m.type === "addBacklog" || m.type === "startNow" || m.type === "addPassenger") && duplicateTickets(state.fleet, m.group).length) {
+      return ablehnen("duplicateTicket");
+    }
     try {
       if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
       else state.fleet = applyAction(state.fleet, m);
