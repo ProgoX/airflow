@@ -12,10 +12,11 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
+import { passwordError } from "../src/passwordPolicy.js";
 
 /* Sperrzeiten ("HH:MM"), SMS-Uhrzeiten und die Löschung „am Folgetag"
    rechnen in deutscher Ortszeit – auch wenn der Host auf UTC läuft. */
@@ -430,6 +431,9 @@ app.post("/api/users", auth, requireAdmin, (req, res) => {
     return res.status(400).json({ error: `Benutzername: ${USERNAME_MIN} bis ${USERNAME_MAX} Zeichen` });
   }
   if (!VALID_ROLES.includes(role)) return res.status(400).json({ error: "Ungültige Rolle" });
+  // Auch das Startpasswort muss die Regeln erfüllen (src/passwordPolicy.js).
+  const pwErr = passwordError(password);
+  if (pwErr) return res.status(400).json({ error: pwErr });
   // Vergleich case-insensitiv wie beim Login; Unicode-Normalform bewusst nicht angefasst,
   // damit Prüfung und Login exakt dieselbe Regel benutzen (siehe findByName).
   if (findByName(name)) return res.status(400).json({ error: "Benutzername bereits vergeben" });
@@ -495,10 +499,11 @@ app.put("/api/users/:id/password", auth, (req, res) => {
       return res.status(403).json({ error: "Aktuelles Passwort falsch" });
     }
   }
-  // Typ explizit prüfen statt casten: String(12345678) ergäbe ein Passwort, das so niemand gemeint hat.
-  if (typeof newPassword !== "string" || newPassword.length < 8) {
-    return res.status(400).json({ error: "Mindestens 8 Zeichen" });
-  }
+  // Regeln: mind. 8 Zeichen, Großbuchstabe, Zahl, Sonderzeichen (src/passwordPolicy.js).
+  // Typ explizit statt casten: passwordError lehnt Nicht-Strings ab – String(12345678)
+  // ergäbe sonst ein Passwort, das so niemand gemeint hat.
+  const pwErr = passwordError(newPassword);
+  if (pwErr) return res.status(400).json({ error: pwErr });
   u.passwordHash = hashPwd(newPassword);
   // selbst gewählt -> erledigt; Admin setzt für anderen -> der/die muss beim nächsten Login ändern
   u.mustChangePassword = selfChange ? false : true;
@@ -749,6 +754,8 @@ wss.on("connection", (ws) => {
        ganzen Prozess beendet und damit das Board für alle Tablets. */
     // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
     if (m.type === "setSeating") m.by = u.username;
+    // Gesperrter freier Flieger (laufende Sperrzeit) ist inaktiv – keine Buchung, kein Briefing.
+    if (blockedTarget(state.fleet, m, Date.now())) return ablehnen("blocked");
     // Ticketnummern sind eindeutig – auch wenn ein Client die Prüfung umgeht.
     if ((m.type === "addBacklog" || m.type === "startNow" || m.type === "addPassenger") && duplicateTickets(state.fleet, m.group).length) {
       return ablehnen("duplicateTicket");
