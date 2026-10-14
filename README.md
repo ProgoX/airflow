@@ -183,7 +183,20 @@ Umgesetzt:
 * WS-Token steht **nicht** in der URL, sondern wird als erste WebSocket-
   Nachricht gesendet
 * Atomares Speichern (temp + rename) für `board.json` / `users.json`
-* Audit-Log nach `data/audit.log` (Login, Logout, Benutzerverwaltung, Aktionen)
+* Audit-Log nach `data/audit.log` (Login, Logout, Benutzerverwaltung, Aktionen) mit
+  **Löschfrist**: Einträge älter als 30 Tage werden beim Start und stündlich
+  entfernt (`AUDIT_RETENTION_DAYS`), die Kürzung selbst wird protokolliert
+* **Content-Security-Policy**: Skripte nur von der eigenen Adresse, keine
+  Fremd-Einbettung (`frame-ancestors none`, `object-src none`); Inline-Styles
+  und `blob:`-Frames bleiben für React und den Beladeplan-Druck erlaubt
+* **Zwei-Faktor-Anmeldung (freiwillig, jedes Konto)**: Code aus einer
+  Authenticator-App (TOTP nach RFC 6238, 30 s, 6 Ziffern; ohne Fremdpaket).
+  Einrichten über das Schild-Symbol oben rechts; aktiv erst nach einem
+  gültigen Bestätigungscode. Ein Code gilt nur einmal. Ausschalten mit
+  Passwort; Handy verloren → Admin schaltet 2FA in der Benutzerverwaltung ab
+* **Viewer sieht keine Gästedaten**: Der Server schickt der Rolle Viewer
+  einen bereinigten Stand ohne Namen, Tickets, Telefonnummern, Kommentare,
+  Gewichte, Sitzverteilung, Pilotendaten und SMS-Protokoll
 * Passwortwechsel verlangt das bisherige Passwort – auch beim erzwungenen
   Erstwechsel (dort also `admin` eintippen). Nur der Admin-Reset für ein
   **fremdes** Konto kommt ohne aus und verwirft dabei dessen Sitzungen
@@ -194,7 +207,6 @@ Umgesetzt:
 
 Offen / optional:
 
-* **CSP** – noch nicht aktiv, muss gegen Druckansicht und Fonts getestet werden
 * **Verschlüsselung der Daten „at rest"** – aktuell organisatorisch über den
   Tagesabschluss gelöst
 
@@ -236,6 +248,7 @@ erwartet einen CommonJS-Einstiegspunkt.
 | Variable      | Vorgabe | Bedeutung |
 | ------------- | ------- | --------- |
 | `PORT`        | `3000`  | Port, auf dem der Server lauscht |
+| `AUDIT_RETENTION_DAYS` | `30` | Nach so vielen Tagen werden Einträge aus `data/audit.log` gelöscht |
 | `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. |
 
 **`TRUST_PROXY=1` gehört auf dem Webhosting gesetzt.** Ohne die Variable

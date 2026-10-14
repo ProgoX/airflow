@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, Send, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
@@ -361,6 +361,8 @@ function LiveClock() {
 function LoginPage({ onLogin }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [need2fa, setNeed2fa] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [brand, setBrand] = useState({ title: DEFAULT_CONFIG.title, subtitle: DEFAULT_CONFIG.subtitle });
@@ -376,10 +378,14 @@ function LoginPage({ onLogin }) {
       const r = await fetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(need2fa ? { username, password, code } : { username, password }),
       });
       const data = await r.json();
-      if (!r.ok) { setError(data.error || "Anmeldung fehlgeschlagen"); setLoading(false); return; }
+      if (!r.ok) {
+        // Passwort stimmt, aber das Konto hat einen zweiten Faktor: Code-Feld zeigen.
+        if (data.need2fa) { setNeed2fa(true); setError(need2fa ? data.error : ""); setCode(""); setLoading(false); return; }
+        setError(data.error || "Anmeldung fehlgeschlagen"); setLoading(false); return;
+      }
       sessionStorage.setItem("rb_token", data.token);
       sessionStorage.setItem("rb_role", data.role);
       sessionStorage.setItem("rb_username", data.username);
@@ -408,10 +414,17 @@ function LoginPage({ onLogin }) {
           </div>
           <div className="rb-field">
             <label>Passwort</label>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Passwort" autoComplete="current-password" />
+            <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setNeed2fa(false); }} placeholder="Passwort" autoComplete="current-password" />
           </div>
+          {need2fa && (
+            <div className="rb-field">
+              <label>Code aus der Authenticator-App</label>
+              <input autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ""))} placeholder="6-stelliger Code" />
+            </div>
+          )}
           {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
-          <button className="rb-go" style={{ width: "100%", justifyContent: "center", marginTop: 4 }} disabled={loading || !username || !password}>
+          <button className="rb-go" style={{ width: "100%", justifyContent: "center", marginTop: 4 }} disabled={loading || !username || !password || (need2fa && code.replace(/\s/g, "").length !== 6)}>
             {loading ? "Anmelden …" : "Anmelden"}
           </button>
         </form>
@@ -455,6 +468,14 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
     load();
   };
 
+  const reset2fa = async (id, username) => {
+    if (!confirm(`Zwei-Faktor für "${username}" abschalten? (z. B. Handy verloren) – danach reicht wieder das Passwort.`)) return;
+    const r = await apiFetch(`/api/users/${id}/2fa`, { method: "DELETE" });
+    const data = await r.json();
+    if (!r.ok) { setError(data.error); return; }
+    load();
+  };
+
   const changeRole = async (id, role) => {
     const r = await apiFetch(`/api/users/${id}/role`, { method: "PUT", body: { role } });
     const data = await r.json();
@@ -486,6 +507,7 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
                   <span className="rb-grp-name">{u.username} {u.id === currentUserId && <em style={{ color: "#22D3EE", fontStyle: "normal", fontSize: 11 }}>· du</em>}</span>
                   <span className="rb-grp-meta" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     <span className="rb-role-pill" style={{ background: meta.color + "22", color: meta.color, border: `1px solid ${meta.color}55` }}>{meta.label}</span>
+                    {u.totp && <span className="rb-role-pill" title="Zwei-Faktor-Anmeldung eingeschaltet" style={{ color: "#2DD46A", border: "1px solid #2DD46A55" }}><ShieldCheck size={11} /> 2FA</span>}
                     <span style={{ color: "var(--txt3)" }}>Erstellt: {new Date(u.createdAt).toLocaleDateString("de-DE")}</span>
                   </span>
                 </div>
@@ -497,6 +519,7 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
                     {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
                   </select>
                   <button className="rb-mini" title="Passwort ändern" onClick={() => onChangePassword(u.id, u.username)}><Key size={14} /></button>
+                  {u.totp && <button className="rb-mini" title="Zwei-Faktor abschalten (Handy verloren)" onClick={() => reset2fa(u.id, u.username)}><ShieldCheck size={14} /></button>}
                   <button className="rb-mini danger" title="Löschen" disabled={u.id === currentUserId} onClick={() => del(u.id, u.username)}><Trash2 size={14} /></button>
                 </div>
               </div>
@@ -592,6 +615,71 @@ function RightsEditor({ cfg, onSetRights }) {
         <button className="rb-secondary" disabled={!anyChanged} onClick={reset}><RotateCcw size={15} /> Standard wiederherstellen</button>
       </div>
     </div>
+  );
+}
+
+/* ================================================================== */
+/*  Zwei-Faktor-Anmeldung (freiwillig, TOTP)                          */
+/*  Einrichten: Schlüssel in die Authenticator-App übernehmen (am     */
+/*  Handy per Link, sonst abtippen), dann einen Code bestätigen.      */
+/* ================================================================== */
+function TwoFactorModal({ onClose }) {
+  const [enabled, setEnabled] = useState(null);
+  const [setup, setSetup] = useState(null); // { secret, uri }
+  const [code, setCode] = useState("");
+  const [pw, setPw] = useState("");
+  const [msg, setMsg] = useState(null); // { ok, text }
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { apiFetch("/api/2fa").then((r) => r.json()).then((d) => setEnabled(!!d.enabled)).catch(() => setEnabled(false)); }, []);
+  const call = async (url, body) => {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await apiFetch(url, { method: "POST", body: body || {} });
+      const d = await r.json().catch(() => ({}));
+      setBusy(false);
+      if (!r.ok) { setMsg({ ok: false, text: d.error || "Fehler" }); return null; }
+      return d;
+    } catch (_) { setBusy(false); setMsg({ ok: false, text: "Server nicht erreichbar" }); return null; }
+  };
+  const start = async () => { const d = await call("/api/2fa/setup"); if (d) setSetup(d); };
+  const enable = async () => { const d = await call("/api/2fa/enable", { code }); if (d) { setEnabled(true); setSetup(null); setCode(""); setMsg({ ok: true, text: "Zwei-Faktor ist eingeschaltet. Ab der nächsten Anmeldung brauchst du den Code." }); } };
+  const disable = async () => { const d = await call("/api/2fa/disable", { password: pw }); if (d) { setEnabled(false); setPw(""); setMsg({ ok: true, text: "Zwei-Faktor ist ausgeschaltet." }); } };
+  const grouped = setup ? setup.secret.match(/.{1,4}/g).join(" ") : "";
+  return (
+    <Modal onClose={onClose} title="Zwei-Faktor-Anmeldung" accent="#2DD46A">
+      <div className="rb-form">
+        {enabled === null && <div className="rb-empty2">Lade …</div>}
+        {enabled === false && !setup && (
+          <>
+            <p className="rb-hint" style={{ margin: 0 }}>Freiwillig, aber empfohlen: Zusätzlich zum Passwort fragt Airflow beim Anmelden nach einem 6-stelligen Code aus einer
+              Authenticator-App (z. B. Google oder Microsoft Authenticator, Aegis, 2FAS). Wer nur das Passwort kennt, kommt nicht mehr hinein.</p>
+            <button className="rb-go" disabled={busy} onClick={start}><ShieldCheck size={16} /> Einrichten</button>
+          </>
+        )}
+        {setup && (
+          <>
+            <p className="rb-hint" style={{ margin: 0 }}><b>1.</b> In der Authenticator-App ein neues Konto anlegen – am Handy direkt über den Link,
+              sonst den Schlüssel abtippen (Typ „zeitbasiert“).</p>
+            <a className="rb-secondary" style={{ justifyContent: "center" }} href={setup.uri}>In Authenticator-App öffnen</a>
+            <div className="rb-2fa-secret" aria-label="Schlüssel">{grouped}</div>
+            <p className="rb-hint" style={{ margin: 0 }}><b>2.</b> Den Code, den die App jetzt zeigt, hier eingeben:</p>
+            <input inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code}
+              onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ""))} placeholder="6-stelliger Code" />
+            <button className="rb-go" disabled={busy || code.replace(/\s/g, "").length !== 6} onClick={enable}><Check size={16} /> Bestätigen und einschalten</button>
+          </>
+        )}
+        {enabled === true && (
+          <>
+            <div className="rb-empty2" style={{ color: "#2DD46A" }}><ShieldCheck size={14} /> Zwei-Faktor ist eingeschaltet.</div>
+            <p className="rb-hint" style={{ margin: 0 }}>Ausschalten nur mit deinem Passwort. Handy verloren? Der Admin kann den zweiten Faktor in der Benutzerverwaltung abschalten.</p>
+            <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passwort zur Bestätigung" />
+            <button className="rb-ghost" disabled={busy || !pw} onClick={disable}>Zwei-Faktor ausschalten</button>
+          </>
+        )}
+        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: "#2DD46A" } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
+      </div>
+      <div className="rb-modal-foot"><button className="rb-secondary" onClick={onClose}>Schließen</button></div>
+    </Modal>
   );
 }
 
@@ -700,6 +788,7 @@ function Board() {
   const [showUsers, setShowUsers] = useState(false);
   const [changePwFor, setChangePwFor] = useState(null); // {userId, username}
   const [showDisclaimer, setShowDisclaimer] = useState(false);
+  const [show2fa, setShow2fa] = useState(false);
   const [mustChange, setMustChange] = useState(false);
 
   const wsRef = useRef(null);
@@ -948,6 +1037,7 @@ function Board() {
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
           <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
+          <button className="rb-icon-btn" title="Zwei-Faktor-Anmeldung" onClick={() => setShow2fa(true)}><ShieldCheck size={18} /></button>
           <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
           <button className="rb-icon-btn" title="Abmelden" onClick={logout}><LogOut size={18} /></button>
         </div>
@@ -1018,6 +1108,7 @@ function Board() {
         <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} self={changePwFor.userId === userId} onClose={() => setChangePwFor(null)} />
       )}
       {showDisclaimer && <DisclaimerModal onClose={() => setShowDisclaimer(false)} />}
+      {show2fa && <TwoFactorModal onClose={() => setShow2fa(false)} />}
     </div>
     </SmsContext.Provider>
   );
@@ -1702,7 +1793,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm,
       <div className="rb-active-head">
         <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
         {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
-        <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"} · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"} · {g.durationMin} min</span>
+        <span className="rb-grp-meta">{g.guests} {g.guests === 1 ? "Gast" : "Gäste"}{g.totalKg != null && <> · {g.totalKg} kg · CG {g.cg != null ? g.cg.toFixed(2) : "–"}</>} · {g.durationMin} min</span>
       </div>
       {g.comment && <div className="rb-grp-comment"><MessageSquare size={12} /> {g.comment}</div>}
       <SmsInfo ac={ac} g={g} />
@@ -1848,7 +1939,7 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
                     {g.label || g.name || "Gruppe"}
                     {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
                   </span>
-                  <span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span>
+                  <span className="rb-grp-meta">{g.guests}{g.totalKg != null && <> · {g.totalKg} kg</>}{g.returnTime && <> · zurück {g.returnTime}</>}</span>
                 </div>
                 <div className="rb-bl-act">
                   {perm.briefing && <button className="rb-mini go" disabled={ac.status !== "frei" || blocked} title={blocked ? "Flieger ist gesperrt – erst nach der Sperre" : ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
@@ -2222,7 +2313,7 @@ function BookingsView({ fleet, onOpen }) {
                 </div>
                 <div className="rb-booking-meta">
                   <span><Users size={12} /> {g.guests} {g.guests === 1 ? "Gast" : "Gäste"}</span>
-                  <span><Scale size={12} /> {g.totalKg} kg</span>
+                  {g.totalKg != null && <span><Scale size={12} /> {g.totalKg} kg</span>}
                   {kind === "luft" && g.takeoffTs && <span><Clock size={12} /> {elapsed(g.takeoffTs)}</span>}
                   {kind === "backlog" && g.returnTime && <span><Clock size={12} /> zurück {g.returnTime}</span>}
                 </div>
@@ -2607,6 +2698,7 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-2fa-secret{font-family:var(--font-mono);font-size:16px;letter-spacing:.08em;text-align:center;padding:12px;border:1px dashed var(--line);border-radius:9px;background:var(--bg);color:var(--txt);word-break:break-all;user-select:all;}
 .rb-pwrules{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:2px;}
 .rb-pwrule{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--txt3);}
 .rb-pwrule.ok{color:#2DD46A;}

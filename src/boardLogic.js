@@ -321,6 +321,37 @@ export function seatingFor(wb, weights, seatIdx, pilotW) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Datensparsamkeit: Die Rolle „Viewer“ (z. B. Anzeige am Stand) sieht
+ *  keine Gästedaten. Der Server schickt ihr einen bereinigten Stand –
+ *  ohne Namen, Tickets, Telefonnummern, Kommentare, Gewichte und
+ *  Sitzverteilung. Übrig bleibt, was die Anzeige braucht: Status,
+ *  Gästezahl und Zeiten.
+ * ------------------------------------------------------------------ */
+const GROUP_KEEP = ["id", "guests", "durationMin", "returnTime", "createdTs", "briefingTs", "boardedTs", "takeoffTs"];
+const redactGroup = (g) => {
+  if (!g || typeof g !== "object") return g;
+  const out = { label: "Gruppe" };
+  for (const k of GROUP_KEEP) if (k in g) out[k] = g[k];
+  return out;
+};
+export function redactFleetForViewer(fleet) {
+  return (fleet || []).map((ac) => {
+    if (!ac || typeof ac !== "object") return ac;
+    // Auch Name und Rufnummer des Piloten sind Personendaten (der Helfer).
+    const { pilotPhone, pilotName, ...rest } = ac; // eslint-disable-line no-unused-vars
+    return {
+      ...rest,
+      active: ac.active ? redactGroup(ac.active) : ac.active,
+      backlog: (ac.backlog || []).map(redactGroup),
+      flightLog: (ac.flightLog || []).map((e) => {
+        const { ticket, label, ...r } = e || {}; // eslint-disable-line no-unused-vars
+        return r;
+      }),
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ *
  *  Ticketnummern – jede darf am Tag nur einmal vergeben werden.
  *  Gezählt werden wartende, aktive und schon geflogene Gruppen (das
  *  Flugprotokoll hält die Tickets einer Gruppe kommagetrennt). Der

@@ -12,11 +12,13 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { passwordError } from "../src/passwordPolicy.js";
+import { newSecret, verifyTotp, otpauthUri } from "./totp.js";
+import { pruneAuditText, retentionDays } from "./auditRetention.js";
 
 /* Sperrzeiten ("HH:MM"), SMS-Uhrzeiten und die Löschung „am Folgetag"
    rechnen in deutscher Ortszeit – auch wenn der Host auf UTC läuft. */
@@ -253,7 +255,7 @@ if (!users || users.length === 0) {
 const findUser = (id) => users.find((u) => u.id === id);
 const findByName = (name) =>
   users.find((u) => u.username.toLowerCase() === String(name || "").toLowerCase());
-const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt });
+const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt, totp: !!u.totpEnabled });
 // Ein Konto ohne passwordHash kommt nie herein (z. B. ein Migrations-Platzhalter). Es darf
 // deshalb nicht als Admin mitzählen - sonst schützt "letzter Admin" einen Zugang, den es
 // gar nicht gibt, und der echte Admin lässt sich herabstufen oder löschen.
@@ -279,11 +281,29 @@ function sessionUser(token) {
   if (!u) { sessions.delete(token); return null; }
   return u;
 }
-// gelegentliches Aufräumen abgelaufener Sessions und Login-Zähler
+/* Löschfrist für das Protokoll: Einträge älter als AUDIT_RETENTION_DAYS
+   (Standard 30) fallen weg – es enthält Helfernamen und IP-Adressen. */
+const AUDIT_DAYS = retentionDays();
+function pruneAudit(now = Date.now()) {
+  let text;
+  try { text = fs.readFileSync(AUDIT_FILE, "utf8"); } catch { return; }
+  const r = pruneAuditText(text, now - AUDIT_DAYS * 24 * 60 * 60 * 1000);
+  if (!r.removed) return;
+  try {
+    const tmp = AUDIT_FILE + ".tmp";
+    fs.writeFileSync(tmp, r.text);
+    fs.renameSync(tmp, AUDIT_FILE);
+    audit("audit_pruned", { removed: r.removed, days: AUDIT_DAYS });
+  } catch (e) { console.error("Protokoll kürzen fehlgeschlagen:", e.message); }
+}
+pruneAudit();
+
+// gelegentliches Aufräumen abgelaufener Sessions und Login-Zähler, Protokoll-Löschfrist
 setInterval(() => {
   const now = Date.now();
   for (const [t, s] of sessions) if (s.expires < now) sessions.delete(t);
   limiter.prune(now);
+  pruneAudit(now);
 }, 60 * 60 * 1000).unref?.();
 
 /* ================================================================== */
@@ -352,6 +372,24 @@ app.use((req, res, next) => {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
+  /* Content-Security-Policy: Skripte nur von der eigenen Adresse, keine
+     eingebetteten Fremdinhalte. Inline-Styles braucht React (style=…) und
+     die Druckansicht; die Live-Verbindung läuft per WebSocket zum selben
+     Host. blob: für den Beladeplan-Druck (iframe aus einem Blob). */
+  const host = String(req.headers.host || "").replace(/[^a-zA-Z0-9.:\-\[\]]/g, "");
+  res.setHeader("Content-Security-Policy", [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src 'self'${host ? ` wss://${host} ws://${host}` : ""}`,
+    "frame-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; "));
   // HSTS nur über HTTPS (req.secure berücksichtigt X-Forwarded-Proto via trust proxy)
   if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   next();
@@ -391,7 +429,7 @@ app.post("/api/login", (req, res) => {
   const ip = req.ip || "?";
   const wait = loginBlockedSec(ip);
   if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
-  const { username, password } = req.body || {};
+  const { username, password, code } = req.body || {};
   const u = findByName(username);
   // Typ explizit prüfen statt casten (wie in POST /api/users und der Passwortroute):
   // pbkdf2Sync wirft bei allem, was kein String/Buffer ist. Ein fehlendes oder falsch
@@ -402,9 +440,23 @@ app.post("/api/login", (req, res) => {
     audit("login_fail", { user: String(username || "").slice(0, 40), ip });
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
   }
+  /* Zweiter Faktor, falls eingeschaltet. Ohne Code: Hinweis an das Formular,
+     kein Fehlversuch (sonst sperrt sich ein Stand mit gemeinsamer IP selbst).
+     Falscher Code: Fehlversuch wie ein falsches Passwort. */
+  if (u.totpEnabled) {
+    if (code == null || code === "") return res.status(401).json({ error: "Code aus der Authenticator-App eingeben", need2fa: true });
+    const k = verifyTotp(u.totpSecret, code, Date.now(), u.totpLast ?? -1);
+    if (k == null) {
+      noteLoginFail(ip);
+      audit("login_fail", { user: u.username, ip, reason: "2fa" });
+      return res.status(401).json({ error: "Code falsch oder abgelaufen", need2fa: true });
+    }
+    u.totpLast = k;
+    saveUsers(users);
+  }
   limiter.noteOk(ip);
   const token = createSession(u.id);
-  audit("login", { user: u.username, role: u.role, ip });
+  audit("login", { user: u.username, role: u.role, ip, twoFactor: !!u.totpEnabled });
   res.json({ token, role: u.role, username: u.username, userId: u.id, mustChange: !!u.mustChangePassword });
 });
 
@@ -449,6 +501,55 @@ app.post("/api/users", auth, requireAdmin, (req, res) => {
   saveUsers(users);
   audit("user_create", { by: req.user.username, target: u.username, role });
   res.status(201).json(publicUser(u));
+});
+
+/* ---- Zwei-Faktor (TOTP), freiwillig für jedes Konto ----
+   Einrichten in zwei Schritten: /setup erzeugt ein Geheimnis (noch nicht
+   aktiv), /enable aktiviert es erst nach einem gültigen Code – so sperrt
+   sich niemand mit einer falsch eingerichteten App aus. */
+app.get("/api/2fa", auth, (req, res) => res.json({ enabled: !!req.user.totpEnabled }));
+
+app.post("/api/2fa/setup", auth, (req, res) => {
+  const u = req.user;
+  if (u.totpEnabled) return res.status(400).json({ error: "Zwei-Faktor ist bereits eingeschaltet" });
+  u.totpPending = newSecret();
+  saveUsers(users);
+  res.json({ secret: u.totpPending, uri: otpauthUri(u.totpPending, u.username) });
+});
+
+app.post("/api/2fa/enable", auth, (req, res) => {
+  const u = req.user;
+  if (!u.totpPending) return res.status(400).json({ error: "Erst einrichten" });
+  const k = verifyTotp(u.totpPending, (req.body || {}).code, Date.now());
+  if (k == null) return res.status(400).json({ error: "Code stimmt nicht – Uhrzeit am Handy prüfen und neuen Code eingeben" });
+  u.totpSecret = u.totpPending; u.totpEnabled = true; u.totpLast = k;
+  delete u.totpPending;
+  saveUsers(users);
+  audit("2fa_enable", { user: u.username });
+  res.json({ ok: true });
+});
+
+app.post("/api/2fa/disable", auth, (req, res) => {
+  const u = req.user;
+  const { password } = req.body || {};
+  if (!u.totpEnabled) return res.json({ ok: true });
+  if (typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
+    return res.status(403).json({ error: "Passwort falsch" });
+  }
+  delete u.totpSecret; delete u.totpLast; delete u.totpPending; u.totpEnabled = false;
+  saveUsers(users);
+  audit("2fa_disable", { user: u.username });
+  res.json({ ok: true });
+});
+
+/* Handy verloren: Admin schaltet den zweiten Faktor eines Kontos ab. */
+app.delete("/api/users/:id/2fa", auth, requireAdmin, (req, res) => {
+  const u = findUser(req.params.id);
+  if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
+  delete u.totpSecret; delete u.totpLast; delete u.totpPending; u.totpEnabled = false;
+  saveUsers(users);
+  audit("2fa_reset", { by: req.user.username, target: u.username });
+  res.json({ ok: true });
 });
 
 app.delete("/api/users/:id", auth, requireAdmin, (req, res) => {
@@ -680,8 +781,11 @@ function sendState(ws, u) {
   if (ws.readyState !== 1) return;
   try {
     ws.send(JSON.stringify({
-      type: "state", fleet: state.fleet, config: state.config,
-      smsLog: state.smsLog, smsStatus: smsStatus(),
+      // Viewer bekommen keine Gästedaten (Namen, Tickets, Telefon, Gewichte).
+      type: "state",
+      fleet: u.role === "viewer" ? redactFleetForViewer(state.fleet) : state.fleet,
+      config: state.config,
+      smsLog: u.role === "viewer" ? {} : state.smsLog, smsStatus: smsStatus(),
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
