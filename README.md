@@ -57,7 +57,9 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   (Flug länger als Umlaufzeit + 5 min).
 * **Nächster freier Slot** pro Flieger aus Umlaufzeit (Standard 40 min) +
   Backlog. **Sperrzeiten** pro Flieger (z. B. Tankstopp) mit Schnell-Buttons
-  (+5 / +15 / +30 min). Ein **freier Flieger in einer laufenden Sperre** ist bis
+  (+5 / +15 / +30 min oder eigene Minuten ab jetzt) und Grund (frei oder per
+  Vorschlag Tanken / Pause / Pilotenwechsel / Technik); der Grund steht auf der
+  Kachel. Ein **freier Flieger in einer laufenden Sperre** ist bis
   zum Sperr-Ende inaktiv (Kachel „GESPERRT“): keine Buchung, kein Dazubuchen,
   kein „Gäste holen“ – auch serverseitig. Danach ist er von selbst wieder aktiv;
   wartende Gruppen bleiben im Backlog.
