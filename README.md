@@ -57,9 +57,14 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   (Flug länger als Umlaufzeit + 5 min).
 * **Nächster freier Slot** pro Flieger aus Umlaufzeit (Standard 40 min) +
   Backlog. **Sperrzeiten** pro Flieger (z. B. Tankstopp) mit Schnell-Buttons
-  (+5 / +15 / +30 min).
+  (+5 / +15 / +30 min). Ein **freier Flieger in einer laufenden Sperre** ist bis
+  zum Sperr-Ende inaktiv (Kachel „GESPERRT“): keine Buchung, kein Dazubuchen,
+  kein „Gäste holen“ – auch serverseitig. Danach ist er von selbst wieder aktiv;
+  wartende Gruppen bleiben im Backlog.
 * **Zweiseitiger Beladeplan** zum Ausdrucken: Vorderseite mit Sitzen,
-  Gewichten, W&B/CG, Ticketnummern und Passagier-Briefing-Checkliste;
+  Gewichten, Gesamtmasse, Pilotenname, Ticketnummern, Passagier-Briefing-
+  Checkliste und Hinweis „Planungshilfe – es gilt das Flughandbuch“ (kein
+  Schwerpunkt, keine Kraftstoffzeile);
   Rückseite mit Haftungsbeschränkungserklärung und einem eigenen
   Unterschriftsfeld je Gast (Kind-Hinweis für Erziehungsberechtigte).
   Auto-Druck beim Wechsel ins Briefing ist in den Einstellungen abschaltbar.
@@ -73,6 +78,9 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   bleiben erhalten.
 * **Hell-/Dunkel-Modus**, konfigurierbare Texte (Titel, Untertitel,
   Veranstaltung), Flotten-Export/-Import als JSON.
+* **Hinweise & Haftung:** dezente Schaltfläche unten rechts (und auf der
+  Anmeldeseite) mit dem Haftungsausschluss: Planungshilfe, es gilt das
+  Flughandbuch, der Pilot entscheidet.
 * **Admin** sieht per Hover über die Verbindungsanzeige die aktuell
   angemeldeten Nutzer.
 
@@ -83,8 +91,14 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 ## Zugang & Rollen
 
 Erststart-Login **admin / admin**. Der Server erzwingt danach einen
-**Passwortwechsel** (min. 8 Zeichen) – erst danach ist das Board nutzbar.
+**Passwortwechsel** – erst danach ist das Board nutzbar.
 Dasselbe gilt für jeden neu angelegten Benutzer.
+
+**Passwort-Regeln** für jedes neu gesetzte Passwort (Anlegen, Ändern,
+Admin-Reset): mindestens 8 Zeichen, ein Großbuchstabe, eine Zahl und ein
+Sonderzeichen – Formular zeigt die Regeln live, der Server prüft dieselben
+(`src/passwordPolicy.js`). Bestehende Passwörter gelten weiter, bis sie das
+nächste Mal geändert werden.
 
 Standardbelegung (im Betrieb änderbar, siehe unten):
 

@@ -192,6 +192,29 @@ export function blockRanges(ac, nowMs) {
     .sort((a, b) => a.s - b.s);
 }
 
+export const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
+
+/* Ein freier Flieger in einer laufenden Sperrzeit (z. B. Tanken) ist für
+   die Dauer der Sperre inaktiv – wie „außer Betrieb“, nur von selbst
+   wieder aktiv, sobald die Sperre endet. Keine Buchung, kein Dazubuchen,
+   kein „Gäste holen“. Wartende Gruppen bleiben im Backlog. */
+export const isBlockedNow = (ac, nowMs) => !!ac && ac.status === "frei" && !ac.active && !!activeBlock(ac, nowMs);
+
+/* Zielt eine Aktion auf einen gerade gesperrten Flieger? (Server lehnt ab.)
+   Verschieben in den Backlog bleibt erlaubt – das ist Planung für danach. */
+export function blockedTarget(fleet, a, nowMs) {
+  if (!a) return false;
+  const byId = (id) => (fleet || []).find((x) => x && x.id === id);
+  switch (a.type) {
+    case "startNow": case "addBacklog": case "pullToBriefing": case "addPassenger":
+      return isBlockedNow(byId(a.acId), nowMs);
+    case "moveGroup":
+      return a.toWhere === "active" && isBlockedNow(byId(a.toAcId), nowMs);
+    default:
+      return false;
+  }
+}
+
 /* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
    (backlogStarts) und wann der nächste ganz freie Slot beginnt (next). */
 export function slotTimes(ac, nowMs) {

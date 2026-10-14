@@ -12,6 +12,7 @@ import {
   applyAction, applyConfig, seedFleet, uid, seat,
   DEFAULT_FLEET, DEFAULT_CONFIG, CONFIG_ACTIONS, isConfigAction, AIRCRAFT_EDITABLE_KEYS,
   pickEditableAircraft, duplicateTickets, mayPerformAction, can, rightsConfig, RIGHT_ROLES, DEFAULT_RIGHTS, ADMIN_ONLY_ACTIONS,
+  isBlockedNow, blockedTarget, CAPABILITIES, ACTION_CAP,
 } from "../src/boardLogic.js";
 import {
   TS, aircraft, applyPure, block, briefingFleet, byId, flyingFleet, flyingMismatchFleet,
@@ -1125,5 +1126,51 @@ describe("Rechte", () => {
   test("ältere board.json ohne rights bekommt den Standard", () => {
     assert.deepStrictEqual(rightsConfig({ title: "alt" }), DEFAULT_RIGHTS);
     assert.equal(can({ title: "alt" }, "kasse", "book"), true);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ *  Sperrzeit: freier Flieger ist während der Sperre inaktiv
+ * ------------------------------------------------------------------ */
+describe("Sperre macht freien Flieger inaktiv", () => {
+  const at = (h, m) => new Date(2026, 9, 14, h, m).getTime();
+  const sperre = { id: "B", start: "12:00", end: "12:20", reason: "Tanken" };
+  const frei = aircraft("A", { status: "frei", active: null, backlog: [], blocks: [sperre] });
+
+  test("nur während der Sperre gesperrt, danach von selbst wieder aktiv", () => {
+    assert.equal(isBlockedNow(frei, at(11, 59)), false);
+    assert.equal(isBlockedNow(frei, at(12, 0)), true);
+    assert.equal(isBlockedNow(frei, at(12, 19)), true);
+    assert.equal(isBlockedNow(frei, at(12, 20)), false);
+  });
+
+  test("ein Flieger im Flug gilt nicht als gesperrt", () => {
+    const luft = { ...frei, status: "luft", active: { id: "g" } };
+    assert.equal(isBlockedNow(luft, at(12, 5)), false);
+  });
+
+  test("Buchen, Dazubuchen, Gäste holen und Verschieben ins Briefing werden abgelehnt", () => {
+    const fleet = [frei];
+    const now = at(12, 5);
+    for (const type of ["startNow", "addBacklog", "pullToBriefing", "addPassenger"]) {
+      assert.equal(blockedTarget(fleet, { type, acId: "A" }, now), true, type);
+      assert.equal(blockedTarget(fleet, { type, acId: "A" }, at(12, 25)), false, type + " nach der Sperre");
+    }
+    assert.equal(blockedTarget(fleet, { type: "moveGroup", toAcId: "A", toWhere: "active" }, now), true);
+    assert.equal(blockedTarget(fleet, { type: "moveGroup", toAcId: "A", toWhere: "backlog" }, now), false);
+    assert.equal(blockedTarget(fleet, { type: "addBlock", acId: "A" }, now), false);
+  });
+});
+
+describe("Admin darf immer alles", () => {
+  test("auch wenn alle Rechte allen Rollen entzogen sind", () => {
+    const leer = {};
+    for (const { key } of CAPABILITIES) leer[key] = [];
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setRights", rights: leer });
+    for (const t of [...Object.keys(ACTION_CAP), ...ADMIN_ONLY_ACTIONS]) {
+      assert.equal(mayPerformAction(c, "admin", t), true, t);
+      assert.equal(mayPerformAction(c, "dispatch", t), false, t);
+    }
+    for (const { key } of CAPABILITIES) assert.equal(can(c, "admin", key), true, key);
   });
 });

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, Send, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
+import { PASSWORD_RULES, PASSWORD_HINT, passwordError } from "./passwordPolicy.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -18,6 +19,8 @@ const STATUS = {
   boarded:  { label: "GEBOARDED",      color: "#60A5FA", soft: "rgba(96,165,250,.13)" },
   luft:     { label: "IN DER LUFT",    color: "#8B7CF6", soft: "rgba(139,124,246,.13)" },
   aus:      { label: "AUSSER BETRIEB", color: "#64748B", soft: "rgba(100,116,139,.13)" },
+  // Nur Anzeige: freier Flieger in laufender Sperrzeit – inaktiv bis zum Sperr-Ende.
+  gesperrt: { label: "GESPERRT",       color: "#F0506E", soft: "rgba(240,80,110,.10)" },
 };
 const AMBER = "#F5B544";
 const RED = "#F0506E";
@@ -57,10 +60,9 @@ function buildSheetHTML(ac, g, cfg) {
   const dt = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const mtow = num(wb.mtow);
   const total = g.totalKg != null ? Math.round(g.totalKg) : 0;
-  const unit = wb.unit || "m";
-  const fwd = num(wb.cgFwd), aft = num(wb.cgAft), cg = g.cg;
   const overW = total > mtow;
-  const cgOk = cg != null && cg >= fwd && cg <= aft;
+  // Schwerpunkt und Kraftstoff stehen bewusst nicht auf dem Ausdruck (Wunsch Flugbetrieb);
+  // verbindlich ist ohnehin die Rechnung des Piloten nach Flughandbuch.
   const ev = cfg && cfg.eventName ? esc(cfg.eventName) : "__________________________";
   const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td>${esc(r.ticket)}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
@@ -81,6 +83,8 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .card{flex:1;border:1px solid #999;border-radius:6px;padding:8px 10px;font-size:11pt;}
 .card b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:3px;}
 .ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
+.pilot{font-size:13pt;margin:0 0 8px;padding:6px 10px;border:1.5px solid #000;border-radius:6px;display:inline-block;}
+.disc{margin-top:12px;font-size:8.5pt;color:#444;line-height:1.4;}
 .cmt{margin-top:12px;font-size:11pt;border:1px solid #999;border-radius:6px;padding:8px 10px;}
 .brief{margin-top:14px;border:1px solid #999;border-radius:6px;padding:9px 11px;}
 .brief .bh{font-size:9.5pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:8px;font-weight:bold;}
@@ -102,25 +106,23 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <div><div class="reg">${esc(ac.reg)}</div><div class="type">${esc(ac.type)}</div></div>
   <div class="meta"><div><b>BELADEPLAN</b></div><div>${esc(cfg && cfg.title ? cfg.title : "Rundflug-Dispatch")}</div><div>${dt}</div></div>
 </div>
+<div class="pilot"><b>Pilot:</b> ${ac.pilotName ? esc(ac.pilotName) : "_______________________________"}</div>
 <div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
 <table>
   <thead><tr><th>Sitz</th><th>Name</th><th>Ticket</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
     ${guestRows}
     <tr><td colspan="3">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
-    <tr><td colspan="3">Kraftstoff</td><td class="num">${esc(num(wb.fuelW))} kg</td></tr>
     <tr><td colspan="3">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
-    <tr class="tot"><td colspan="3">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
+    <tr class="tot"><td colspan="3">Gesamtmasse (inkl. Kraftstoff)</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
   </tbody>
 </table>
-<div class="box">
-  <div class="card"><b>Schwerpunkt (CG)</b><span class="${cgOk ? "ok" : "bad"}">${cg != null ? cg.toFixed(3) : "&ndash;"} ${esc(unit)}</span> &nbsp;<span style="color:#555;">(Grenzen ${fwd.toFixed(3)}&ndash;${aft.toFixed(3)})</span></div>
-</div>
 ${g.comment ? `<div class="cmt"><b>Kommentar:</b> ${esc(g.comment)}</div>` : ""}
 <div class="brief">
   <div class="bh">Passagier-Briefing (abhaken)</div>
   <div class="bgrid">${checklist}</div>
 </div>
+<div class="disc">Planungshilfe aus Airflow. Verbindlich sind Flughandbuch (POH/AFM) und W&auml;gebericht des Luftfahrzeugs; Masse und Schwerpunkt pr&uuml;ft der verantwortliche Pilot selbst und entscheidet &uuml;ber Beladung und Durchf&uuml;hrung des Flugs.</div>
 
 <div class="back">
   <h2>Haftungsbeschr&auml;nkungserkl&auml;rung f&uuml;r Schnupperfl&uuml;ge ${ev}</h2>
@@ -173,6 +175,7 @@ const REJECT_TEXT = {
   mustChangePassword: "Erst das Passwort ändern, dann sind Aktionen möglich.",
   error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
   duplicateTicket: "Eine Ticketnummer ist bereits vergeben. Die Buchung wurde nicht gespeichert.",
+  blocked: "Der Flieger ist gerade gesperrt (z. B. Tanken) – erst nach der Sperre wieder möglich.",
 };
 
 /* Farbkodierung der Flieger: Gäste und Groundcrew finden den Flieger über
@@ -262,7 +265,6 @@ const addMin = (hm, min) => { const [h, m] = hm.split(":").map(Number); const t 
 const elapsed = (ts) => { const s = Math.max(0, Math.floor((Date.now() - ts) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
-const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
 
 /* slotTimes/blockRanges/hmToMs liegen in boardLogic.js (der Server braucht
@@ -302,6 +304,41 @@ const apiFetch = (url, opts = {}) => fetch(url, {
 });
 
 /* ================================================================== */
+/*  Hinweise & Haftung (Disclaimer)                                   */
+/*  Über die dezente Schaltfläche unten rechts und auf der Anmeldung. */
+/*  Kein Rechtsrat – Formulierung im Verein prüfen lassen.            */
+/* ================================================================== */
+function DisclaimerModal({ onClose }) {
+  return (
+    <Modal onClose={onClose} title="Hinweise & Haftung" accent={AMBER}>
+      <div className="rb-disclaimer">
+        <p><b>Airflow ist ein Hilfsmittel</b> zur Organisation von Rundflügen. Es ersetzt weder die Flugvorbereitung noch
+          die Masse- und Schwerpunktberechnung nach Flughandbuch noch die Entscheidung des verantwortlichen Piloten.</p>
+        <h4>Berechnungen sind Planungshilfen</h4>
+        <p>Masse, Schwerpunkt, Sitzverteilung, Slots und Zeiten werden aus eingegebenen Daten und vereinfachten Annahmen
+          berechnet (z. B. feste Schwerpunktgrenzen, Standardwerte für Pilot und Kraftstoff). Sie können falsch,
+          unvollständig oder veraltet sein – etwa durch Eingabefehler, falsche Stammdaten, Softwarefehler oder
+          Verbindungsprobleme.</p>
+        <h4>Es gilt das Flughandbuch</h4>
+        <p>Verbindlich sind ausschließlich das Flughandbuch (POH/AFM) und der aktuelle Wägebericht des jeweiligen
+          Luftfahrzeugs sowie die geltenden luftrechtlichen Vorschriften.</p>
+        <h4>Der Pilot entscheidet</h4>
+        <p>Die Entscheidung über Beladung, Sitzverteilung und die Durchführung jedes Flugs trifft allein der
+          verantwortliche Luftfahrzeugführer (PIC). Er prüft Masse und Schwerpunkt eigenständig und ist an Angaben
+          aus Airflow nicht gebunden.</p>
+        <h4>Haftung</h4>
+        <p>Die Nutzung erfolgt auf eigene Verantwortung. Die Entwickler und Betreiber von Airflow übernehmen keine
+          Gewähr für Richtigkeit, Vollständigkeit und Verfügbarkeit und haften nicht für Schäden, die aus der Nutzung
+          oder aus Fehlern von Airflow entstehen – soweit dies gesetzlich zulässig ist.</p>
+      </div>
+      <div className="rb-modal-foot">
+        <button className="rb-go" onClick={onClose}><Check size={16} /> Verstanden</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== */
 /*  LiveClock                                                         */
 /* ================================================================== */
 function LiveClock() {
@@ -327,6 +364,7 @@ function LoginPage({ onLogin }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [brand, setBrand] = useState({ title: DEFAULT_CONFIG.title, subtitle: DEFAULT_CONFIG.subtitle });
+  const [showDisclaimer, setShowDisclaimer] = useState(false);
   useEffect(() => {
     fetch("/api/branding").then((r) => r.json()).then((d) => { if (d && (d.title != null || d.subtitle != null)) setBrand({ title: d.title || "", subtitle: d.subtitle || "" }); }).catch(() => {});
   }, []);
@@ -361,6 +399,7 @@ function LoginPage({ onLogin }) {
           <h1 style={{ fontFamily: "var(--font-head)", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>{brand.title || "Rundflug-Dispatch"}</h1>
           {brand.subtitle ? <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>{brand.subtitle}</p> : null}
           <p className="rb-version">Version {APP_VERSION}</p>
+          <button type="button" className="rb-disclaimer-link" onClick={() => setShowDisclaimer(true)}><Info size={12} /> Hinweise &amp; Haftung</button>
         </div>
         <form className="rb-login-form" onSubmit={submit}>
           <div className="rb-field">
@@ -377,6 +416,7 @@ function LoginPage({ onLogin }) {
           </button>
         </form>
       </div>
+      {showDisclaimer && <DisclaimerModal onClose={() => setShowDisclaimer(false)} />}
     </div>
   );
 }
@@ -396,6 +436,8 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
 
   const create = async () => {
     if (!form.username || !form.password) { setError("Name und Passwort erforderlich"); return; }
+    const pwErr = passwordError(form.password);
+    if (pwErr) { setError(pwErr); return; }
     setLoading(true); setError("");
     const r = await apiFetch("/api/users", { method: "POST", body: form });
     const data = await r.json();
@@ -470,7 +512,8 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
               <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="z. B. max.mueller" />
             </div>
             <div className="rb-field"><label>Passwort</label>
-              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="mind. 8 Zeichen" />
+              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="Startpasswort" title={PASSWORD_HINT} />
+              {form.password && <PasswordRules pw={form.password} />}
             </div>
           </div>
           <div className="rb-field" style={{ maxWidth: 220 }}><label>Rolle</label>
@@ -512,14 +555,15 @@ function RightsEditor({ cfg, onSetRights }) {
   return (
     <div className="rb-form">
       <p className="rb-hint" style={{ margin: 0 }}>
-        Änderungen gelten <b>sofort auf allen Geräten</b>. Admin darf immer alles; Flotte/W&B, Benutzer, Tagesabschluss,
-        Zurücksetzen und diese Rechte bleiben beim Admin.
+        Änderungen gelten <b>sofort auf allen Geräten</b>. Der <b>Admin darf immer alles</b> – seine Spalte ist fest gesetzt.
+        Flotte/W&B, Benutzer, Tagesabschluss, Zurücksetzen und diese Rechte bleiben allein beim Admin.
       </p>
       <div className="rb-rights-wrap">
         <table className="rb-rights">
           <thead>
             <tr>
               <th>Recht</th>
+              <th style={{ color: ROLE_META.admin.color }} title="Admin darf immer alles">{ROLE_META.admin.label}</th>
               {RIGHT_ROLES.map((r) => { const m = ROLE_META[r] || ROLE_META.viewer; return <th key={r} style={{ color: m.color }}>{m.label}</th>; })}
             </tr>
           </thead>
@@ -529,6 +573,9 @@ function RightsEditor({ cfg, onSetRights }) {
                 <td>
                   <span className="rb-rights-label">{label}{changed(key) && <em className="rb-rights-changed"> · geändert</em>}</span>
                   <span className="rb-rights-hint">{hint}</span>
+                </td>
+                <td className="rb-rights-cell" title="Admin darf immer alles – nicht abwählbar">
+                  <input type="checkbox" checked readOnly disabled aria-label={`${label}: Admin (immer)`} />
                 </td>
                 {RIGHT_ROLES.map((r) => (
                   <td key={r} className="rb-rights-cell">
@@ -548,6 +595,17 @@ function RightsEditor({ cfg, onSetRights }) {
   );
 }
 
+/* Live-Checkliste der Passwort-Regeln (src/passwordPolicy.js). */
+function PasswordRules({ pw }) {
+  return (
+    <div className="rb-pwrules" aria-live="polite">
+      {PASSWORD_RULES.map((r) => { const ok = r.test(pw || ""); return (
+        <span key={r.key} className={"rb-pwrule" + (ok ? " ok" : "")}>{ok ? <Check size={12} /> : <X size={12} />} {r.label}</span>
+      ); })}
+    </div>
+  );
+}
+
 function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: selfChange }) {
   const [cur, setCur] = useState("");
   const [pw, setPw] = useState("");
@@ -557,7 +615,8 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
 
   const submit = async () => {
     if (pw !== pw2) { setError("Passwörter stimmen nicht überein"); return; }
-    if (pw.length < 8) { setError("Mindestens 8 Zeichen"); return; }
+    const pwErr = passwordError(pw);
+    if (pwErr) { setError(pwErr); return; }
     setError("");
     // Nur beim Selbstwechsel verlangt der Server das bisherige Passwort
     const body = selfChange ? { currentPassword: cur, newPassword: pw } : { newPassword: pw };
@@ -585,7 +644,8 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
               </div>
             )}
             <div className="rb-field"><label>Neues Passwort</label>
-              <input type="password" autoComplete="new-password" autoFocus={!selfChange} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="mind. 8 Zeichen" />
+              <input type="password" autoComplete="new-password" autoFocus={!selfChange} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="neues Passwort" />
+              <PasswordRules pw={pw} />
             </div>
             <div className="rb-field"><label>Wiederholen</label>
               <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Passwort wiederholen" />
@@ -639,6 +699,7 @@ function Board() {
   const [showFleet, setShowFleet] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   const [changePwFor, setChangePwFor] = useState(null); // {userId, username}
+  const [showDisclaimer, setShowDisclaimer] = useState(false);
   const [mustChange, setMustChange] = useState(false);
 
   const wsRef = useRef(null);
@@ -797,7 +858,7 @@ function Board() {
       <span>{connected ? "Stand wird geladen …" : "Verbinde mit Server …"}</span></div>
   );
 
-  const count = (s) => fleet.filter((a) => a.status === s).length;
+  const count = (s) => fleet.filter((a) => a.status === s && !(s === "frei" && isBlockedNow(a, Date.now()))).length;
   const blGroups = fleet.reduce((n, a) => n + a.backlog.length, 0);
   const blGuests = fleet.reduce((n, a) => n + a.backlog.reduce((m, g) => m + g.guests, 0), 0);
   const detail = detailId ? fleet.find((a) => a.id === detailId) : null;
@@ -819,6 +880,7 @@ function Board() {
       <style>{CSS}</style>
       <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
       <div className="rb-version rb-version-fixed">Version {APP_VERSION}</div>
+      <button type="button" className="rb-disclaimer-btn" onClick={() => setShowDisclaimer(true)} title="Hinweise & Haftung"><Info size={12} /> Hinweise &amp; Haftung</button>
 
       <header className="rb-header">
         <div className="rb-brand">
@@ -910,6 +972,7 @@ function Board() {
             <Strip key={ac.id} ac={ac} role={role} perm={perm}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
+                if (isBlockedNow(ac, Date.now())) return;
                 if (ac.status === "frei" && ac.backlog.length) { if (perm.briefing) pullToBriefingPrint(ac.id); return; }
                 if (perm.board && ac.status === "briefing") return board(ac.id);
                 if (perm.fly && ac.status === "boarded") return takeoff(ac.id);
@@ -954,6 +1017,7 @@ function Board() {
       {changePwFor && (
         <ChangePasswordModal userId={changePwFor.userId} username={changePwFor.username} self={changePwFor.userId === userId} onClose={() => setChangePwFor(null)} />
       )}
+      {showDisclaimer && <DisclaimerModal onClose={() => setShowDisclaimer(false)} />}
     </div>
     </SmsContext.Provider>
   );
@@ -963,14 +1027,16 @@ function Board() {
 /*  Strip                                                             */
 /* ================================================================== */
 function Strip({ ac, role, perm, onOpen, onPrimary }) {
-  const s = STATUS[ac.status];
+  const blocked = isBlockedNow(ac, Date.now());
+  const s = blocked ? STATUS.gesperrt : STATUS[ac.status];
   const a = ac.active;
   const cap = capOf(ac);
   const blFreeSeats = (ac.backlog || []).reduce((m, g) => Math.max(m, cap - (g.guests || 0)), 0);
   const showFreeSeats = ac.status === "frei" && cap >= 2 && blFreeSeats > 0;
 
   let actionLabel = null, ActionIcon = Plus;
-  if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
+  if (blocked) { /* gesperrt: kein Schritt möglich, bis die Sperre endet */ }
+  else if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
   else if (ac.status === "briefing") { actionLabel = "Geboarded"; ActionIcon = Check; }
   else if (ac.status === "boarded") { actionLabel = "Gestartet"; ActionIcon = Plane; }
   else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
@@ -1101,7 +1167,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
   /* ---- NEUE Buchung: freie/Backlog-Flieger nur mit den neuen Gästen ---- */
   const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
   const newOpts = newEvals
-    .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
+    .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus" && !isBlockedNow(e.ac, nowMs))
     .map((e) => ({ key: `new:${e.ac.id}`, kind: "new", ac: e.ac, ev: e.ev }));
 
   /* ---- DAZUBUCHEN: bestehende Buchungen mit freien Plätzen, wenn das
@@ -1129,9 +1195,10 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
     o.kind === "join" ? 3000 - Math.round((nextSlotMs(o.ac, nowMs) - nowMs) / 60000) : scoreAc(o.ac);
   const options = [...joinOpts, ...newOpts].sort((a, b) => scoreOpt(b) - scoreOpt(a));
 
+  const blockWhy = (ac) => { const b = activeBlock(ac, nowMs); return b ? `gesperrt bis ${fmtHM(b.e)}` : null; };
   const excluded = newEvals
-    .filter((e) => e.ev.state !== "pending" && e.ev.state !== "ok")
-    .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
+    .filter((e) => (e.ev.state !== "pending" && e.ev.state !== "ok") || e.ac.status === "aus" || isBlockedNow(e.ac, nowMs))
+    .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : isBlockedNow(e.ac, nowMs) ? blockWhy(e.ac) : null }));
 
   useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
@@ -1713,7 +1780,8 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm,
 function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
   onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
-  const s = STATUS[ac.status];
+  const blocked = isBlockedNow(ac, Date.now());
+  const s = blocked ? STATUS.gesperrt : STATUS[ac.status];
   const a = ac.active;
   const ranges = blockRanges(ac, Date.now());
   const cap = capOf(ac);
@@ -1753,7 +1821,7 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
           <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
           <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {ac.cycleMin || 40} min</span>
           {(ac.pilotName || ac.pilotPhone) && <span className="rb-cap">Pilot: {ac.pilotName || "–"}{ac.pilotPhone ? ` · ${ac.pilotPhone}` : ""}</span>}
-          {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length;
+          {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length && !blocked;
             return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
         </div>
 
@@ -1783,7 +1851,7 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
                   <span className="rb-grp-meta">{g.guests} · {g.totalKg} kg{g.returnTime && <> · zurück {g.returnTime}</>}</span>
                 </div>
                 <div className="rb-bl-act">
-                  {perm.briefing && <button className="rb-mini go" disabled={ac.status !== "frei"} title={ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
+                  {perm.briefing && <button className="rb-mini go" disabled={ac.status !== "frei" || blocked} title={blocked ? "Flieger ist gesperrt – erst nach der Sperre" : ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
                   {perm.book && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                 </div>
               </div>
@@ -2539,6 +2607,15 @@ function Modal({ title, children, onClose, wide, accent }) {
 
 /* ================================================================== */
 const CSS = `
+.rb-pwrules{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:2px;}
+.rb-pwrule{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--txt3);}
+.rb-pwrule.ok{color:#2DD46A;}
+.rb-disclaimer-btn{position:fixed;right:14px;bottom:48px;z-index:1;display:inline-flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-family:var(--font-mono);font-size:10.5px;color:var(--txt3);opacity:.6;cursor:pointer;}
+.rb-disclaimer-btn:hover,.rb-disclaimer-btn:focus-visible{opacity:1;color:var(--txt2);}
+.rb-disclaimer-link{margin-top:6px;display:inline-flex;align-items:center;gap:4px;background:none;border:none;padding:0;font-family:var(--font-mono);font-size:11px;color:var(--txt3);cursor:pointer;text-decoration:underline;text-underline-offset:2px;}
+.rb-disclaimer p{font-size:13.5px;line-height:1.55;color:var(--txt2);margin:0 0 10px;}
+.rb-disclaimer h4{font-size:13px;margin:14px 0 4px;color:var(--txt);}
+.rb-disclaimer b{color:var(--txt);}
 .rb-rights-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:11px;}
 .rb-rights{width:100%;border-collapse:collapse;font-size:13px;}
 .rb-rights th{position:sticky;top:0;background:var(--panel);font-size:11.5px;text-transform:uppercase;letter-spacing:.03em;padding:9px 8px;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap;}
