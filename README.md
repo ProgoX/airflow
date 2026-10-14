@@ -418,6 +418,7 @@ Im Dev-Modus verbindet sich das Frontend automatisch zu `ws://localhost:3000`.
 
 ```bash
 npm test                # Node-eigener Testrunner, keine Zusatzpakete
+npm run sim             # Rundflugtage im Zeitraffer, siehe sim/README.md
 ```
 Automatisiert geprüft werden nur `src/boardLogic.js` und die reinen Helfer
 (Tests unter `test/`). Oberfläche und Server sind Handtest.

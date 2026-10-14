@@ -9,7 +9,8 @@
     "build": "vite build",
     "start": "node server/server.js",
     "serve": "npm run build && npm start",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"test/**/*.test.js\"",
+    "sim": "node sim/run.js"
   },
   "dependencies": {
     "express": "^4.19.2",
