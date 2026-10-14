@@ -1168,7 +1168,9 @@ function Strip({ ac, role, perm, onOpen, onPrimary }) {
             </>
           ) : (
             <>
-              <div className="rb-empty">Kein aktiver Flug</div>
+              {(() => { const ab = blocked && activeBlock(ac, Date.now()); return ab ? (
+                <div className="rb-empty rb-block-now" style={{ color: RED }}><Power size={13} /> Gesperrt{ab.reason ? ` · ${ab.reason}` : ""}</div>
+              ) : <div className="rb-empty">Kein aktiver Flug</div>; })()}
               {showFreeSeats && (
                 <span className="rb-free-seats" style={{ color: AMBER, borderColor: AMBER + "55" }}>
                   <Plus size={10} /> {blFreeSeats} {blFreeSeats === 1 ? "Platz frei" : "Plätze frei"}
@@ -1192,7 +1194,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary }) {
               </span>
             );
           })()}
-          {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag"><Power size={10} /> {fmtHM(ub.s)}–{fmtHM(ub.e)}</span> : null; })()}
+          {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {fmtHM(ub.s)}–{fmtHM(ub.e)}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
           {ac.backlog.length > 0 && (
             <span className="rb-backlog-tag" style={{ color: AMBER, borderColor: AMBER + "66" }}>
               Backlog {ac.backlog.length}
@@ -1446,7 +1448,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
                     <div className="rb-ac-opt-top">
                       <span className="rb-ac-reg">{o.ac.reg}</span>
                       <span className="rb-ac-slot" style={{ color: ab ? RED : slotFree ? STATUS.frei.color : AMBER }}>
-                        <Clock size={11} /> {ab ? `gesperrt bis ${fmtHM(ab.e)}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
+                        <Clock size={11} /> {ab ? `gesperrt bis ${fmtHM(ab.e)}${ab.reason ? ` · ${ab.reason}` : ""}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
                       </span>
                     </div>
                     <span className="rb-ac-type">{o.ac.type} · {STATUS[o.ac.status].label.toLowerCase()} · {capOf(o.ac)} {capOf(o.ac) === 1 ? "Platz" : "Plätze"}</span>
@@ -1897,7 +1899,22 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
     setBReason("");
     setBError("");
   };
-  const quickBlock = (min) => { const start = nowHM(); onAddBlock({ start, end: addMin(start, min), reason: `+${min} min` }); };
+  const [bMin, setBMin] = useState("");
+  // Schnell-Sperre ab jetzt: Grund aus dem Feld, sonst wie bisher „+N min“.
+  const quickBlock = (min) => {
+    const n = Math.round(Number(min));
+    if (!(n > 0)) { setBError("Bitte eine Dauer in Minuten angeben."); return; }
+    const start = nowHM();
+    const end = addMin(start, n);
+    if (hmToMs(end, Date.now()) <= hmToMs(start, Date.now())) {
+      setBError("Die Sperre würde über Mitternacht gehen. Bitte in zwei Sperren aufteilen.");
+      return;
+    }
+    onAddBlock({ start, end, reason: bReason.trim() || `+${n} min` });
+    setBReason("");
+    setBMin("");
+    setBError("");
+  };
 
   const handleMoveGroup = (params) => {
     onMoveGroup(params);
@@ -1980,6 +1997,16 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
               <button className="rb-mini" title="Ab jetzt 5 min sperren" onClick={() => quickBlock(5)}>+5 min</button>
               <button className="rb-mini" title="Ab jetzt 15 min sperren" onClick={() => quickBlock(15)}>+15 min</button>
               <button className="rb-mini" title="Ab jetzt 30 min sperren" onClick={() => quickBlock(30)}>+30 min</button>
+              <span className="rb-quick-custom">
+                <input type="number" min="1" max="600" inputMode="numeric" value={bMin} onChange={(e) => setBMin(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") quickBlock(bMin); }} placeholder="Min" aria-label="Eigene Dauer in Minuten" />
+                <button className="rb-mini" title="Ab jetzt so viele Minuten sperren" onClick={() => quickBlock(bMin)}>+ min</button>
+              </span>
+            </div>
+            <div className="rb-reason-chips">
+              {["Tanken", "Pause", "Pilotenwechsel", "Technik"].map((r) => (
+                <button key={r} className={"rb-chip" + (bReason === r ? " on" : "")} onClick={() => setBReason(bReason === r ? "" : r)}>{r}</button>
+              ))}
+              <span className="rb-reason-hint">Der Grund gilt für „Sperren“ und die Schnell-Sperren.</span>
             </div>
             {bError && (
               <div className="rb-empty2" style={{ color: RED, borderColor: RED + "55" }} role="alert">
@@ -2878,6 +2905,15 @@ const CSS = `
 .rb-quick-sep{color:var(--txt3);margin:0 1px;}
 .rb-blockform input[type=time]{width:auto;flex:0 0 auto;}
 .rb-block-reason{flex:1;min-width:140px;}
+.rb-quick-custom{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;}
+.rb-quick-custom .rb-mini{white-space:nowrap;}
+.rb-quick-custom input{width:64px;flex:0 0 auto;}
+.rb-reason-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;}
+.rb-chip{background:var(--raised);border:1px solid var(--line);color:var(--txt2);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer;}
+.rb-chip.on{color:#F0506E;border-color:rgba(240,80,110,.6);background:rgba(240,80,110,.12);}
+.rb-reason-hint{font-size:11.5px;color:var(--txt3);}
+.rb-block-why{font-style:normal;font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rb-block-now{display:flex;align-items:center;gap:6px;font-weight:700;}
 .rb-dash{color:var(--txt3);}
 .rb-open-hint{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:11px;color:var(--txt3);}
 .rb-action{flex:0 0 116px;border:none;cursor:pointer;color:#0A1015;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-family:var(--font-head);font-weight:700;font-size:13px;letter-spacing:.05em;text-transform:uppercase;transition:.12s;}
