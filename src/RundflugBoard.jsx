@@ -107,7 +107,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <div class="meta"><div><b>BELADEPLAN</b></div><div>${esc(cfg && cfg.title ? cfg.title : "Rundflug-Dispatch")}</div><div>${dt}</div></div>
 </div>
 <div class="pilot"><b>Pilot:</b> ${ac.pilotName ? esc(ac.pilotName) : "_______________________________"}</div>
-<div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
+<div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${num(g.guests)} ${num(g.guests) === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
 <table>
   <thead><tr><th>Sitz</th><th>Name</th><th>Ticket</th><th class="num">Gewicht</th></tr></thead>
   <tbody>
@@ -176,6 +176,7 @@ const REJECT_TEXT = {
   error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
   duplicateTicket: "Eine Ticketnummer ist bereits vergeben. Die Buchung wurde nicht gespeichert.",
   blocked: "Der Flieger ist gerade gesperrt (z. B. Tanken) – erst nach der Sperre wieder möglich.",
+  invalid: "Die Aktion enthielt ungültige Daten und wurde nicht gespeichert. Der Stand wurde vom Server neu geladen.",
 };
 
 /* Farbkodierung der Flieger: Gäste und Groundcrew finden den Flieger über
@@ -834,6 +835,9 @@ function Board() {
             return;
           }
           if (m.type === "presence") { setPresence(m.users || []); return; }
+          // Konto muss erst das Passwort ändern: der Server schickt bis dahin
+          // keinen Board-Stand (auch nach einem Neuladen der Seite).
+          if (m.type === "mustChange") { setMustChange(true); return; }
           if (m.type === "actionRejected") {
             // Der Server hat die Aktion verworfen; die gleich folgende
             // state-Nachricht setzt den lokalen Stand wieder gerade.

@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer } from "../src/boardLogic.js";
+import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
@@ -100,7 +100,7 @@ function migrateUsernames() {
   try { raw = fs.readFileSync(USERS_FILE, "utf8"); } catch { return; } // keine Datei -> nichts zu tun
   const inhalt = ohneBOM(raw);
   // Leere Datei / nur Leerraum (z. B. abgebrochener Upload): wie "nicht vorhanden" behandeln,
-  // es ist nichts zu schützen. Der Erststart legt dann regulär admin/admin an.
+  // es ist nichts zu schützen. Der Erststart legt dann regulär "admin" mit Einmalpasswort an.
   if (!inhalt.trim()) return;
   let list = null;
   try { list = JSON.parse(inhalt); } catch (_) {}
@@ -237,19 +237,31 @@ function migrateUsernames() {
 
 migrateUsernames();
 
+/* Erster Start (oder users.json leer, z. B. nach abgebrochenem Upload):
+   Konto "admin" mit einem ZUFÄLLIGEN Einmalpasswort. Früher war es fest
+   admin/admin – wer zuerst kam, konnte das Konto übernehmen. Das Passwort
+   steht nur im Server-Log und in data/ERSTES-ADMIN-PASSWORT.txt (liegt
+   außerhalb von dist/, wird also nicht ausgeliefert). Die Datei
+   verschwindet, sobald das Passwort geändert wurde. */
+const FIRST_PW_FILE = path.join(ROOT, "data", "ERSTES-ADMIN-PASSWORT.txt");
 let users = loadUsers();
 if (!users || users.length === 0) {
+  const firstPw = randomBytes(12).toString("base64url");
   users = [{
     id: randomBytes(8).toString("hex"),
     username: "admin",
-    passwordHash: hashPwd("admin"),
+    passwordHash: hashPwd(firstPw),
     role: "admin",
     mustChangePassword: true,
     createdAt: new Date().toISOString(),
   }];
   saveUsers(users);
-  console.log("\n  ⚠️  Standardbenutzer angelegt: admin / admin");
-  console.log("  Bitte sofort in der Benutzerverwaltung ändern!\n");
+  try {
+    fs.writeFileSync(FIRST_PW_FILE, `Benutzer: admin\nEinmalpasswort: ${firstPw}\n\nBeim ersten Login muss ein eigenes Passwort gesetzt werden.\nDiese Datei wird danach automatisch gelöscht.\n`, { mode: 0o600 });
+  } catch (e) { console.error("Startpasswort-Datei nicht schreibbar:", e.message); }
+  console.log("\n  ⚠️  Standardbenutzer angelegt: admin");
+  console.log(`  Einmalpasswort: ${firstPw}   (auch in data/ERSTES-ADMIN-PASSWORT.txt)`);
+  console.log("  Beim ersten Login muss ein eigenes Passwort gesetzt werden.\n");
 }
 
 const findUser = (id) => users.find((u) => u.id === id);
@@ -303,12 +315,20 @@ setInterval(() => {
   const now = Date.now();
   for (const [t, s] of sessions) if (s.expires < now) sessions.delete(t);
   limiter.prune(now);
+  accountLimiter.prune(now);
   pruneAudit(now);
+  kickRevokedSockets();
 }, 60 * 60 * 1000).unref?.();
 
 /* ================================================================== */
 /*  Board-Zustand laden/speichern                                     */
 /* ================================================================== */
+/* Anzeige-Texte mit falschem Typ (z. B. ein Objekt als Titel) ließen
+   Login-Seite und Board abstürzen – beim Laden auf den Standard zurück. */
+function cleanConfig(c) {
+  for (const k of TEXT_CONFIG_KEYS) if (k in c && !configValueOk(k, c[k])) c[k] = DEFAULT_CONFIG[k];
+  return c;
+}
 function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
@@ -316,7 +336,7 @@ function loadState() {
     if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {} };
     // Neuformat: { fleet, config, smsLog? } – smsLog ist neu und optional
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
-      return { fleet: raw.fleet, config: { ...DEFAULT_CONFIG, ...(raw.config || {}) },
+      return { fleet: raw.fleet, config: cleanConfig({ ...DEFAULT_CONFIG, ...(raw.config || {}) }),
         smsLog: raw.smsLog && typeof raw.smsLog === "object" && !Array.isArray(raw.smsLog) ? raw.smsLog : {} };
   } catch (_) {}
   return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {} };
@@ -397,8 +417,14 @@ app.use((req, res, next) => {
 
 // Brute-Force-Schutz für /api/login (pro IP) – Logik in server/loginLimiter.js
 const limiter = createLoginLimiter();
-const loginBlockedSec = (ip) => limiter.blockedSec(ip);
-const noteLoginFail = (ip) => limiter.noteFail(ip);
+/* Zusätzlich pro Benutzername: hilft auch dann, wenn die IP nicht
+   aussagekräftig ist (wechselnde Adressen, gemeinsamer Proxy). Großzügiger
+   als pro IP, weil sich ein bekanntes Konto damit gezielt sperren ließe. */
+const ACCOUNT_LOGIN_MAX = 20;
+const accountLimiter = createLoginLimiter({ max: ACCOUNT_LOGIN_MAX });
+const accountKey = (name) => String(name || "").trim().toLowerCase().slice(0, 64);
+const loginBlockedSec = (ip, name) => Math.max(limiter.blockedSec(ip), accountLimiter.blockedSec(accountKey(name)));
+const noteLoginFail = (ip, name) => { limiter.noteFail(ip); accountLimiter.noteFail(accountKey(name)); };
 
 // Auth-Middleware: erwartet "Authorization: Bearer <token>"
 function auth(req, res, next) {
@@ -427,16 +453,16 @@ app.get("/api/branding", (_req, res) => {
 
 app.post("/api/login", (req, res) => {
   const ip = req.ip || "?";
-  const wait = loginBlockedSec(ip);
-  if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
   const { username, password, code } = req.body || {};
+  const wait = loginBlockedSec(ip, username);
+  if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
   const u = findByName(username);
   // Typ explizit prüfen statt casten (wie in POST /api/users und der Passwortroute):
   // pbkdf2Sync wirft bei allem, was kein String/Buffer ist. Ein fehlendes oder falsch
   // typisiertes Passwort ist ein Fehlversuch wie jeder andere - dieselbe 401, dieselbe
   // Zählung auf die Sperre, damit der Statuscode nicht verrät, ob es den Namen gibt.
   if (!u || typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
-    noteLoginFail(ip);
+    noteLoginFail(ip, username);
     audit("login_fail", { user: String(username || "").slice(0, 40), ip });
     return res.status(401).json({ error: "Benutzername oder Passwort falsch" });
   }
@@ -447,7 +473,7 @@ app.post("/api/login", (req, res) => {
     if (code == null || code === "") return res.status(401).json({ error: "Code aus der Authenticator-App eingeben", need2fa: true });
     const k = verifyTotp(u.totpSecret, code, Date.now(), u.totpLast ?? -1);
     if (k == null) {
-      noteLoginFail(ip);
+      noteLoginFail(ip, u.username);
       audit("login_fail", { user: u.username, ip, reason: "2fa" });
       return res.status(401).json({ error: "Code falsch oder abgelaufen", need2fa: true });
     }
@@ -455,6 +481,7 @@ app.post("/api/login", (req, res) => {
     saveUsers(users);
   }
   limiter.noteOk(ip);
+  accountLimiter.noteOk(accountKey(u.username));
   const token = createSession(u.id);
   audit("login", { user: u.username, role: u.role, ip, twoFactor: !!u.totpEnabled });
   res.json({ token, role: u.role, username: u.username, userId: u.id, mustChange: !!u.mustChangePassword });
@@ -462,6 +489,7 @@ app.post("/api/login", (req, res) => {
 
 app.post("/api/logout", auth, (req, res) => {
   sessions.delete(req.token);
+  kickRevokedSockets();
   audit("logout", { user: req.user.username });
   res.json({ ok: true });
 });
@@ -562,6 +590,7 @@ app.delete("/api/users/:id", auth, requireAdmin, (req, res) => {
   saveUsers(users);
   // Sessions des gelöschten Benutzers beenden
   for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t);
+  kickRevokedSockets();
   audit("user_delete", { by: req.user.username, target: u.username });
   res.json({ ok: true });
 });
@@ -589,7 +618,7 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   const u = findUser(req.params.id);
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
   // Jeder Selbstwechsel verlangt das bisherige Passwort - auch der erzwungene Erstwechsel,
-  // denn dort ist es systembedingt bekannt (admin/admin bzw. das vom Admin vergebene).
+  // denn dort ist es systembedingt bekannt (Einmalpasswort des Erststarts bzw. das vom Admin vergebene).
   // Nur der Admin-Reset für ein fremdes Konto kommt ohne aus.
   if (selfChange) {
     if (typeof currentPassword !== "string" || !currentPassword) {
@@ -612,7 +641,13 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   // Admin-Reset für ein fremdes Konto sperrt das Zielkonto überall aus - genau dafür ist er da.
   // Beim Selbstwechsel bleiben andere Sessions bewusst bestehen: bei einer Veranstaltung sitzt
   // dieselbe Rolle auf mehreren Tablets, ein globaler Logout mitten im Betrieb wäre schlimmer.
-  if (!selfChange) for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t);
+  if (!selfChange) { for (const [t, s] of sessions) if (s.userId === u.id) sessions.delete(t); kickRevokedSockets(); }
+  // Selbst geändert: offene Sockets dieses Kontos bekommen jetzt den Board-Stand
+  // (vorher hielt der Server ihn zurück, siehe "mustChange" unten).
+  if (selfChange) {
+    broadcast();
+    if (u.username === "admin") { try { fs.unlinkSync(FIRST_PW_FILE); } catch (_) {} }
+  }
   audit("user_password", { by: req.user.username, target: u.username, self: selfChange });
   res.json({ ok: true });
 });
@@ -696,7 +731,11 @@ app.post("/api/sms", auth, async (req, res) => {
     return res.status(400).json({ error: "Buchung und Text erforderlich" });
   }
   if (text.length > SMS_TEXT_MAX) return res.status(400).json({ error: `Text zu lang (max. ${SMS_TEXT_MAX} Zeichen)` });
-  const b = findBooking(state.fleet, groupId, Date.now());
+  let b;
+  try { b = findBooking(state.fleet, groupId, Date.now()); } catch (e) {
+    console.error("Buchung suchen fehlgeschlagen:", e.message);
+    return res.status(500).json({ error: "Buchung konnte nicht geprüft werden" });
+  }
   if (!b) return res.status(404).json({ error: "Buchung nicht gefunden" });
   const to = normalizePhone(b.g.phone);
   if (!to) return res.status(400).json({ error: "Keine gültige Telefonnummer an der Buchung" });
@@ -794,11 +833,27 @@ function sendState(ws, u) {
 /* Nur an angemeldete Sockets. Wer die auth-Nachricht nicht geschickt hat,
    bekommt nichts - vorher lief hier der komplette Stand inklusive
    Gästenamen an jeden offenen Socket. */
+/* Maßgeblich ist die Sitzung des Sockets, nicht nur das Benutzerkonto:
+   nach Logout, Admin-Passwort-Reset oder Ablauf (12 h) bekam ein offener
+   Socket sonst weiter den vollen Stand mit Gästedaten. */
+function socketUser(c) {
+  if (c.readyState !== 1 || !c._user) return null;
+  return sessionUser(c._token);
+}
+function kickSocket(c) {
+  try { c.send(JSON.stringify({ type: "authError" })); } catch (_) {}
+  try { c.close(); } catch (_) {}
+}
+function kickRevokedSockets() {
+  wss.clients.forEach((c) => { if (c.readyState === 1 && c._user && !sessionUser(c._token)) kickSocket(c); });
+}
 function broadcast() {
   wss.clients.forEach((c) => {
     if (c.readyState !== 1 || !c._user) return;
-    const u = findUser(c._user.userId);
-    if (!u) return;
+    const u = socketUser(c);
+    if (!u) { kickSocket(c); return; }
+    // Wer das Passwort noch ändern muss, sieht das Board erst danach.
+    if (u.mustChangePassword) return;
     if (u.role !== c._user.role) c._user = { ...c._user, role: u.role };
     sendState(c, u);
   });
@@ -833,8 +888,10 @@ wss.on("connection", (ws) => {
       if (!user) { try { ws.send(JSON.stringify({ type: "authError" })); } catch (_) {} ws.close(); return; }
       authed = true; token = m.token; clearTimeout(authTimer);
       ws.role = user.role;
+      ws._token = m.token;
       ws._user = { username: user.username, role: user.role, userId: user.id };
-      sendState(ws, user);
+      if (user.mustChangePassword) { try { ws.send(JSON.stringify({ type: "mustChange" })); } catch (_) {} }
+      else sendState(ws, user);
       broadcastPresence();
       return;
     }
@@ -853,18 +910,24 @@ wss.on("connection", (ws) => {
     };
     if (u.mustChangePassword) return ablehnen("mustChangePassword");
     if (!mayPerform(u.role, m.type)) return ablehnen("forbidden");
+    // Inhalt prüfen (Typen/Formen, die die App selbst nie schickt) – siehe checkAction.
+    const chk = checkAction(m);
+    if (!chk.ok) return ablehnen("invalid");
+    m = chk.action;
 
     /* applyAction lief hier ohne Netz: ein TypeError aus dem Reducer hat den
        ganzen Prozess beendet und damit das Board für alle Tablets. */
     // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
     if (m.type === "setSeating") m.by = u.username;
-    // Gesperrter freier Flieger (laufende Sperrzeit) ist inaktiv – keine Buchung, kein Briefing.
-    if (blockedTarget(state.fleet, m, Date.now())) return ablehnen("blocked");
-    // Ticketnummern sind eindeutig – auch wenn ein Client die Prüfung umgeht.
-    if ((m.type === "addBacklog" || m.type === "startNow" || m.type === "addPassenger") && duplicateTickets(state.fleet, m.group).length) {
-      return ablehnen("duplicateTicket");
-    }
     try {
+      // Vorprüfungen gehören mit in die Fehlerbehandlung: warfen sie, ging
+      // die Aktion bisher ohne Antwort verloren.
+      // Gesperrter freier Flieger (laufende Sperrzeit) ist inaktiv – keine Buchung, kein Briefing.
+      if (blockedTarget(state.fleet, m, Date.now())) return ablehnen("blocked");
+      // Ticketnummern sind eindeutig – auch wenn ein Client die Prüfung umgeht.
+      if (["addBacklog", "startNow", "addPassenger", "moveGroup"].includes(m.type) && duplicateTickets(state.fleet, m.group).length) {
+        return ablehnen("duplicateTicket");
+      }
       if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
       else state.fleet = applyAction(state.fleet, m);
     } catch (e) {

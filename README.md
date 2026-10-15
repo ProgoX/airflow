@@ -92,7 +92,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 
 ## Zugang & Rollen
 
-Erststart-Login **admin / admin**. Der Server erzwingt danach einen
+Erststart: Der Server legt das Konto **admin** mit einem **zufälligen
+Einmalpasswort** an. Es steht im Server-Log (konsoleH → Node.js → Log) und in
+`data/ERSTES-ADMIN-PASSWORT.txt` (wird nicht ausgeliefert und nach dem
+Passwortwechsel automatisch gelöscht). Der Server erzwingt danach einen
 **Passwortwechsel** – erst danach ist das Board nutzbar.
 Dasselbe gilt für jeden neu angelegten Benutzer.
 
@@ -170,7 +173,7 @@ Benutzernamen werden beim Anlegen getrimmt, müssen 3–32 Zeichen haben und dü
 > **nicht** – die Datei wird bewusst nicht überschrieben; die Fehlermeldung nennt
 > Dateigröße und die ersten 80 Zeichen. Eine leere Datei (0 Byte oder nur Leerraum,
 > typisch für einen abgebrochenen Upload) gilt dagegen als „nicht vorhanden": der
-> Server startet normal und legt `admin / admin` an. Eine UTF-8-Byte-Order-Mark am
+> Server startet normal und legt `admin` mit einem neuen Einmalpasswort an (siehe oben). Eine UTF-8-Byte-Order-Mark am
 > Dateianfang (schreiben manche Windows-Editoren) wird übersprungen.
 
 ## Sicherheit
@@ -179,7 +182,9 @@ Umgesetzt:
 
 * Erzwungener Passwortwechsel, serverseitig durchgesetzt (REST antwortet 403,
   WS-Aktionen sind blockiert, bis das Passwort geändert wurde)
-* Login-Rate-Limit: 8 Fehlversuche in 15 min → 15 min Sperre
+* Login-Rate-Limit: 8 Fehlversuche in 15 min pro IP → 15 min Sperre;
+  zusätzlich 20 Fehlversuche in 15 min pro Benutzername → 15 min Sperre
+  für dieses Konto
 * Security-Header (X-Frame-Options, nosniff, Referrer-Policy,
   Permissions-Policy) sowie HSTS, sobald über HTTPS ausgeliefert
 * WS-Token steht **nicht** in der URL, sondern wird als erste WebSocket-
@@ -200,11 +205,24 @@ Umgesetzt:
   einen bereinigten Stand ohne Namen, Tickets, Telefonnummern, Kommentare,
   Gewichte, Sitzverteilung, Pilotendaten und SMS-Protokoll
 * Passwortwechsel verlangt das bisherige Passwort – auch beim erzwungenen
-  Erstwechsel (dort also `admin` eintippen). Nur der Admin-Reset für ein
+  Erstwechsel (dort also das Einmalpasswort eintippen). Nur der Admin-Reset für ein
   **fremdes** Konto kommt ohne aus und verwirft dabei dessen Sitzungen
 * Abgelehnte Aktionen werden dem Client gemeldet und der Stand nachgezogen,
   statt sie stumm zu verwerfen (`action_denied` im Audit-Log)
-* Der Board-Stand geht nur an angemeldete WebSocket-Verbindungen
+* Der Board-Stand geht nur an angemeldete WebSocket-Verbindungen mit
+  **gültiger Sitzung**: nach Logout, Admin-Passwort-Reset, Löschen des Kontos
+  oder Ablauf (12 h) schließt der Server offene Verbindungen. Konten, die ihr
+  Passwort noch ändern müssen, bekommen das Board erst danach
+* **Inhaltsprüfung der Board-Aktionen** (`checkAction` in `src/boardLogic.js`):
+  Sperrzeiten nur als „HH:MM“, Anzeige-Texte nur als Text (max. 120 Zeichen),
+  Gruppen- und SMS-Regel-Felder mit festem Typ, SMS-Texte max. 1530 Zeichen.
+  Die Kasse kann die manuelle Sitzverteilung (Dispatch) nicht mitschicken.
+  Abgelehnt wird mit `actionRejected: invalid`
+* **Statusregeln auf dem Server**: Gestartet nur aus „Geboarded“, Gelandet nur
+  aus „in der Luft“, „Sofort ins Briefing“/„Gäste holen“ nur bei freiem
+  Flieger, „Zurück in Backlog“ nur aus Briefing/Geboarded, Verschieben ins
+  Briefing nur auf einen freien Flieger – „außer Betrieb“ verlässt ein
+  Flieger nur über den Aus-Knopf
 * CSV-Exporte neutralisieren Zellen, die Excel als Formel lesen würde
 
 Offen / optional:
