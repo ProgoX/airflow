@@ -206,7 +206,8 @@ Umgesetzt:
   einen bereinigten Stand ohne Namen, Tickets, Telefonnummern, Kommentare,
   Gewichte, Sitzverteilung, Pilotendaten und SMS-Protokoll
 * Passwortwechsel verlangt das bisherige Passwort – auch beim erzwungenen
-  Erstwechsel (dort also das Einmalpasswort eintippen). Nur der Admin-Reset für ein
+  Erstwechsel (dort also das Einmalpasswort eintippen). Das neue Passwort muss
+  sich vom bisherigen unterscheiden. Nur der Admin-Reset für ein
   **fremdes** Konto kommt ohne aus und verwirft dabei dessen Sitzungen
 * Abgelehnte Aktionen werden dem Client gemeldet und der Stand nachgezogen,
   statt sie stumm zu verwerfen (`action_denied` im Audit-Log)
