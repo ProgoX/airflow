@@ -22,6 +22,9 @@ export function passwordProblems(pw) {
   return PASSWORD_RULES.filter((r) => !r.test(pw)).map((r) => r.label);
 }
 
+/* Beim eigenen Passwortwechsel darf das neue nicht das bisherige sein. */
+export const SAME_PASSWORD_ERROR = "Das neue Passwort muss sich vom bisherigen unterscheiden.";
+
 /* Fertige Fehlermeldung für Server und Formular, null = ok. */
 export function passwordError(pw) {
   const p = passwordProblems(pw);

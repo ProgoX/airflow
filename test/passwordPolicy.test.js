@@ -22,3 +22,8 @@ test("Leerzeichen zählt nicht als Sonderzeichen, Nicht-Strings sind ungültig",
   assert.equal(passwordProblems(12345678).length, 4);
   assert.equal(passwordProblems(undefined).length, 4);
 });
+
+test("Meldung für gleiches Passwort ist definiert", async () => {
+  const { SAME_PASSWORD_ERROR } = await import("../src/passwordPolicy.js");
+  assert.match(SAME_PASSWORD_ERROR, /unterscheiden/);
+});

@@ -16,7 +16,7 @@ import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, sm
 import { createLoginLimiter } from "./loginLimiter.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
-import { passwordError } from "../src/passwordPolicy.js";
+import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
 import { newSecret, verifyTotp, otpauthUri } from "./totp.js";
 import { pruneAuditText, retentionDays } from "./auditRetention.js";
 
@@ -652,6 +652,13 @@ app.put("/api/users/:id/password", auth, (req, res) => {
   // ergäbe sonst ein Passwort, das so niemand gemeint hat.
   const pwErr = passwordError(newPassword);
   if (pwErr) return res.status(400).json({ error: pwErr });
+  // Beim Selbstwechsel muss wirklich ein neues Passwort her – sonst wäre der
+  // Pflichtwechsel (Startpasswort, Admin-Reset) mit dem alten zu umgehen.
+  // Beim Admin-Reset wird bewusst nicht verglichen: das wäre ein Test, ob der
+  // Admin das Passwort des anderen Kontos errät.
+  if (selfChange && verifyPwd(newPassword, u.passwordHash)) {
+    return res.status(400).json({ error: SAME_PASSWORD_ERROR });
+  }
   u.passwordHash = hashPwd(newPassword);
   // selbst gewählt -> erledigt; Admin setzt für anderen -> der/die muss beim nächsten Login ändern
   u.mustChangePassword = selfChange ? false : true;

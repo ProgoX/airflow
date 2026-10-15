@@ -5,7 +5,7 @@ import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, Aler
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
-import { PASSWORD_RULES, PASSWORD_HINT, passwordError } from "./passwordPolicy.js";
+import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -707,6 +707,7 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
     if (pw !== pw2) { setError("Passwörter stimmen nicht überein"); return; }
     const pwErr = passwordError(pw);
     if (pwErr) { setError(pwErr); return; }
+    if (selfChange && pw === cur) { setError(SAME_PASSWORD_ERROR); return; }
     setError("");
     // Nur beim Selbstwechsel verlangt der Server das bisherige Passwort
     const body = selfChange ? { currentPassword: cur, newPassword: pw } : { newPassword: pw };
@@ -736,6 +737,7 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
             <div className="rb-field"><label>Neues Passwort</label>
               <input type="password" autoComplete="new-password" autoFocus={!selfChange} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="neues Passwort" />
               <PasswordRules pw={pw} />
+              {selfChange && pw && pw === cur && <div className="rb-hint" style={{ color: RED }}><X size={12} /> {SAME_PASSWORD_ERROR}</div>}
             </div>
             <div className="rb-field"><label>Wiederholen</label>
               <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Passwort wiederholen" />
