@@ -144,14 +144,15 @@ describe("K6 Flieger ohne backlog-Feld", () => {
   test("cancelActive ohne active und back:true legt keine Geistergruppe an", () => {
     const fleet = [ohneBacklog()];
     const out = apply(fleet, { type: "cancelActive", acId: "A", back: true });
-    assert.deepStrictEqual(by(out, "A").backlog, []);
+    // Ohne Briefing/Geboarded bleibt der Flieger seit der Statusprüfung unverändert.
+    assert.deepStrictEqual(by(out, "A").backlog || [], []);
   });
 
-  test("moveGroup Quelle ohne backlog-Feld", () => {
+  test("moveGroup Quelle ohne backlog-Feld: Gruppe gibt es dort nicht, nichts wird verschoben", () => {
     const fleet = [ohneBacklog(), AC("B")];
     const out = apply(fleet, { type: "moveGroup", fromAcId: "A", fromWhere: "backlog", groupId: "gx", toAcId: "B", toWhere: "backlog", group: G("gx"), ts: 1 });
-    assert.deepStrictEqual(by(out, "A").backlog, []);
-    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), ["gx"]);
+    assert.deepStrictEqual(by(out, "A").backlog || [], []);
+    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), []);
   });
 
   test("moveGroup Ziel ohne backlog-Feld", () => {
@@ -262,6 +263,7 @@ describe("Statistik-Regression: voller Zyklus", () => {
     let f = [AC("A"), AC("B")];
     f = applyAction(f, { type: "addBacklog", acId: "A", group: G("g1") });
     f = applyAction(f, { type: "pullToBriefing", acId: "A", groupId: "g1", ts: 2000 });
+    f = applyAction(f, { type: "board", acId: "A", ts: 2500 });
     f = applyAction(f, { type: "takeoff", acId: "A", ts: 3000 });
     if (mitVerschiebeVersuch) {
       f = applyAction(f, { type: "moveGroup", fromAcId: "A", fromWhere: "active", toAcId: "B", toWhere: "backlog", group: { ...G("g1"), briefingTs: 2000, takeoffTs: 3000 }, ts: 3500 });
@@ -309,14 +311,14 @@ describe("Grenzfälle des Luft-Kriteriums", () => {
     assert.equal(by(out, "A").active, null, "dokumentiert");
   });
 
-  test("unbekannte fromAcId: die Gruppe wird beim Ziel dupliziert", () => {
+  test("unbekannte fromAcId: abgelehnt, keine Kopie beim Ziel", () => {
     const fleet = [AC("A", { backlog: [G("g1")] }), AC("B")];
     const out = applyAction(fleet, { type: "moveGroup", fromAcId: "NICHT-DA", fromWhere: "active", toAcId: "B", toWhere: "backlog", group: G("g1"), ts: 1 });
     assert.deepStrictEqual(by(out, "A").backlog.map((g) => g.id), ["g1"]);
-    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), ["g1"], "dokumentiert: Kopie statt Verschiebung");
+    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), []);
   });
 
-  test("fromWhere 'backlog' mit der id der fliegenden Gruppe dupliziert den Flug", () => {
+  test("fromWhere 'backlog' mit der id der fliegenden Gruppe: abgelehnt, kein doppelter Flug", () => {
     // Stale-Action-Rennen: die Gruppe war beim Absenden im Backlog,
     // beim Eintreffen fliegt sie bereits.
     const fleet = [
@@ -325,7 +327,7 @@ describe("Grenzfälle des Luft-Kriteriums", () => {
     ];
     const out = applyAction(fleet, { type: "moveGroup", fromAcId: "A", fromWhere: "backlog", groupId: "g1", toAcId: "B", toWhere: "backlog", group: G("g1"), ts: 3500 });
     assert.equal(by(out, "A").active.id, "g1", "fliegt weiter auf A");
-    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), ["g1"], "dokumentiert: liegt zusätzlich im Backlog von B");
+    assert.deepStrictEqual(by(out, "B").backlog.map((g) => g.id), [], "die Gruppe steht nicht im Backlog von A");
   });
 });
 

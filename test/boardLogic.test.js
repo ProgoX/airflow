@@ -192,8 +192,13 @@ describe("pullToBriefing", () => {
  *  takeoff
  * ------------------------------------------------------------------ */
 describe("takeoff", () => {
-  test("setzt Status luft und den Startzeitpunkt", () => {
+  test("aus dem Briefing (noch nicht geboarded) wird nicht gestartet", () => {
     const fleet = briefingFleet();
+    assert.deepStrictEqual(applyPure(fleet, { type: "takeoff", acId: "AC1", ts: TS.takeoff }), fleet);
+  });
+
+  test("setzt Status luft und den Startzeitpunkt", () => {
+    const fleet = briefingFleet().map((ac) => (ac.id === "AC1" ? { ...ac, status: "boarded" } : ac));
     const out = applyPure(fleet, { type: "takeoff", acId: "AC1", ts: TS.takeoff });
     const ac = byId(out, "AC1");
     assert.equal(ac.status, "luft");
@@ -281,8 +286,13 @@ describe("land", () => {
     assert.equal(byId(out, "AC1").flightLog[1].briefingTs, null);
   });
 
-  test("ohne aktive Gruppe wird nichts protokolliert und nichts gezählt", () => {
+  test("außer Betrieb: land ändert nichts (nur toggleAus holt den Flieger zurück)", () => {
     const fleet = makeFleet({ status: "aus" });
+    assert.deepStrictEqual(applyPure(fleet, { type: "land", acId: "AC1", ts: TS.land }), fleet);
+  });
+
+  test("ohne aktive Gruppe wird nichts protokolliert und nichts gezählt", () => {
+    const fleet = makeFleet({ status: "luft" });
     const out = applyPure(fleet, { type: "land", acId: "AC1", ts: TS.land });
     const ac = byId(out, "AC1");
     assert.equal(ac.status, "frei");
@@ -297,8 +307,13 @@ describe("land", () => {
  *  cancelActive
  * ------------------------------------------------------------------ */
 describe("cancelActive", () => {
-  test("back:true legt die Gruppe vorn in den Backlog zurück und löscht den Start", () => {
+  test("in der Luft: cancelActive ändert nichts (Flug endet nur mit land)", () => {
     const fleet = flyingFleet();
+    assert.deepStrictEqual(applyPure(fleet, { type: "cancelActive", acId: "AC1", back: true }), fleet);
+  });
+
+  test("back:true legt die Gruppe vorn in den Backlog zurück und löscht den Start", () => {
+    const fleet = flyingFleet().map((ac) => (ac.id === "AC1" ? { ...ac, status: "boarded" } : ac));
     const out = applyPure(fleet, { type: "cancelActive", acId: "AC1", back: true });
     const ac = byId(out, "AC1");
     assert.equal(ac.active, null);
@@ -328,7 +343,7 @@ describe("cancelActive", () => {
 
   test("back:true funktioniert auch ohne vorhandenes backlog-Feld", () => {
     const fleet = [aircraft("AC1", {
-      backlog: undefined, status: "luft",
+      backlog: undefined, status: "boarded",
       active: { ...group("G3"), briefingTs: TS.briefing, takeoffTs: TS.takeoff },
       cycleStartTs: TS.briefing,
     })];
@@ -881,25 +896,24 @@ describe("moveGroup", () => {
     assert.deepStrictEqual(byId(out, "AC2").backlog, [g]);
   });
 
-  test("funktioniert auch ohne vorhandenes backlog-Feld an Quelle und Ziel", () => {
+  test("ohne backlog-Feld an Quelle und Ziel: Gruppe steht dort nicht, nichts wird verschoben", () => {
     const fleet = [aircraft("AC1", { backlog: undefined }), aircraft("AC2", { backlog: undefined })];
     const g = group("GX");
     const out = applyPure(fleet, {
       type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "GX",
       toAcId: "AC2", toWhere: "backlog", group: g, ts: TS.now,
     });
-    assert.deepStrictEqual(byId(out, "AC1").backlog, []);
-    assert.deepStrictEqual(byId(out, "AC2").backlog, [g]);
+    assert.deepStrictEqual(out, fleet);
   });
 
-  test("backlog -> backlog am selben Flieger ohne backlog-Feld", () => {
+  test("backlog -> backlog am selben Flieger ohne backlog-Feld: nichts zu verschieben", () => {
     const fleet = [aircraft("AC1", { backlog: undefined })];
     const g = group("GX");
     const out = applyPure(fleet, {
       type: "moveGroup", fromAcId: "AC1", fromWhere: "backlog", groupId: "GX",
       toAcId: "AC1", toWhere: "backlog", group: g, ts: TS.now,
     });
-    assert.deepStrictEqual(byId(out, "AC1").backlog, [g]);
+    assert.deepStrictEqual(out, fleet);
   });
 
   test("ohne Gruppe bleibt die Flotte unverändert", () => {

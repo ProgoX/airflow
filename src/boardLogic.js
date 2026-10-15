@@ -118,6 +118,8 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 export const TEXT_CONFIG_KEYS = ["title", "subtitle", "eventName", "autoPrint"];
+export const CONFIG_TEXT_MAX = 120;
+export const configValueOk = (k, v) => (k === "autoPrint" ? typeof v === "boolean" : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
 
 /* SMS-Konfiguration immer vollständig – eine ältere board.json oder ein
    Teil-Patch darf keine fehlenden Listen hinterlassen. */
@@ -139,12 +141,32 @@ export const isConfigAction = (t) => CONFIG_ACTIONS.includes(t);
 const upsert = (list, item) => (list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item]);
 const withSms = (config, fn) => ({ ...config, sms: fn(smsConfig(config)) });
 
+/* SMS-Regeln und -Vorlagen: dieselbe Textgrenze wie beim manuellen
+   Versand (server.js SMS_TEXT_MAX), damit eine Regel nicht unbegrenzt
+   viele SMS-Teile pro Buchung erzeugt. */
+export const SMS_TEXT_LIMIT = 1530;
+const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+const shortStr = (v, max) => typeof v === "string" && v.length <= max;
+const smsTextOk = (v) => typeof v === "string" && v.trim() !== "" && v.length <= SMS_TEXT_LIMIT;
+export const smsRuleOk = (r) => isObj(r) && shortStr(r.id, 64) && r.id !== ""
+  && (r.name == null || shortStr(r.name, 60))
+  && (r.type === "before" || r.type === "shift")
+  && Number.isFinite(r.minutes) && r.minutes >= 0 && r.minutes <= 24 * 60
+  && (r.active == null || typeof r.active === "boolean")
+  && smsTextOk(r.text);
+const pickSmsRule = (r) => ({ id: r.id, name: r.name || "Regel", type: r.type, minutes: r.minutes, active: !!r.active, text: r.text });
+export const smsTemplateOk = (t) => isObj(t) && shortStr(t.id, 64) && t.id !== ""
+  && (t.name == null || shortStr(t.name, 60)) && smsTextOk(t.text);
+const pickSmsTemplate = (t) => ({ id: t.id, name: t.name || "Vorlage", text: t.text });
+
 export function applyConfig(config, a) {
   switch (a && a.type) {
     case "setConfig": {
+      // Auch der Typ zählt: ein Objekt als Titel lässt Login-Seite und
+      // Board beim Rendern abstürzen – für alle, dauerhaft.
       const p = a.patch || {};
       const patch = {};
-      for (const k of TEXT_CONFIG_KEYS) if (k in p) patch[k] = p[k];
+      for (const k of TEXT_CONFIG_KEYS) if (k in p && configValueOk(k, p[k])) patch[k] = p[k];
       return { ...config, ...patch };
     }
     case "setRights": {
@@ -166,11 +188,12 @@ export function applyConfig(config, a) {
       return withSms(config, (s) => ({ ...s, ...patch }));
     }
     case "saveSmsRule":
-      return a.rule && a.rule.id ? withSms(config, (s) => ({ ...s, rules: upsert(s.rules, a.rule) })) : config;
+      // Nur bekannte Felder mit passendem Typ speichern (siehe checkAction).
+      return smsRuleOk(a.rule) ? withSms(config, (s) => ({ ...s, rules: upsert(s.rules, pickSmsRule(a.rule)) })) : config;
     case "removeSmsRule":
       return withSms(config, (s) => ({ ...s, rules: s.rules.filter((r) => r.id !== a.ruleId) }));
     case "saveSmsTemplate":
-      return a.template && a.template.id ? withSms(config, (s) => ({ ...s, templates: upsert(s.templates, a.template) })) : config;
+      return smsTemplateOk(a.template) ? withSms(config, (s) => ({ ...s, templates: upsert(s.templates, pickSmsTemplate(a.template)) })) : config;
     case "removeSmsTemplate":
       return withSms(config, (s) => ({ ...s, templates: s.templates.filter((t) => t.id !== a.templateId) }));
     default:
@@ -183,7 +206,10 @@ export function applyConfig(config, a) {
  *  rechnet wie das Board. Sperrzeiten sind "HH:MM" in Ortszeit; der
  *  Server setzt dafür TZ=Europe/Berlin (siehe server.js).
  * ------------------------------------------------------------------ */
-export const hmToMs = (hm, baseNow) => { const [h, m] = (hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
+// String(...) statt .split direkt: eine kaputte Sperre (Zahl statt "HH:MM")
+// aus einer alten board.json darf hier nicht werfen – das brach Board,
+// Auto-SMS und Buchungen für alle.
+export const hmToMs = (hm, baseNow) => { const [h, m] = String(hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
 
 export function blockRanges(ac, nowMs) {
   return (ac.blocks || [])
@@ -389,6 +415,78 @@ export function duplicateTickets(fleet, group) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  checkAction(action) -> { ok: true, action } | { ok: false, field }
+ *  Der Server prüft vorher nur, OB eine Rolle eine Aktion ausführen darf.
+ *  Hier wird der INHALT geprüft: Formen und Typen, die die App selbst nie
+ *  schickt, werden abgelehnt, bevor sie gespeichert und an alle verteilt
+ *  werden (eine Zahl als Sperrzeit oder ein Objekt als Titel legte das
+ *  Board für alle lahm, HTML in der Gästezahl landete im Beladeplan).
+ *  Zurück kommt eine bereinigte Kopie der Aktion.
+ * ------------------------------------------------------------------ */
+const HM_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+export const blockOk = (b) => isObj(b) && shortStr(b.id, 64) && b.id !== ""
+  && typeof b.start === "string" && HM_RE.test(b.start)
+  && typeof b.end === "string" && HM_RE.test(b.end)
+  && (b.reason == null || shortStr(b.reason, 120));
+
+const GROUP_STR = ["id", "name", "label", "ticket", "comment", "phone", "returnTime", "unit"];
+const GROUP_NUM = ["durationMin", "totalKg", "cg", "mtow", "cgFwd", "cgAft", "pilotW", "createdTs", "briefingTs", "boardedTs", "takeoffTs"];
+const GROUP_LIST = ["passengers", "weights", "seating"];
+/* Welches Feld einer Gruppe passt nicht? null = alles in Ordnung. Nur
+   vorhandene Felder werden geprüft – Teil-Gruppen (Dazubuchen) sind ok. */
+export function groupProblem(g) {
+  if (!isObj(g)) return "group";
+  for (const k of GROUP_STR) if (g[k] != null && !shortStr(g[k], 2000)) return k;
+  for (const k of GROUP_NUM) if (g[k] != null && !Number.isFinite(g[k])) return k;
+  for (const k of GROUP_LIST) if (g[k] != null && !Array.isArray(g[k])) return k;
+  if (g.guests != null && !(Number.isInteger(g.guests) && g.guests >= 0 && g.guests <= 99)) return "guests";
+  if (g.smsOk != null && typeof g.smsOk !== "boolean") return "smsOk";
+  if (Array.isArray(g.passengers)) {
+    for (const p of g.passengers) {
+      if (!isObj(p)) return "passengers";
+      for (const k of ["id", "name", "ticket"]) if (p[k] != null && !shortStr(p[k], 200)) return "passengers";
+    }
+  }
+  if (g.seatingManual != null && !isObj(g.seatingManual)) return "seatingManual";
+  return null;
+}
+/* Aktionen mit dem Recht „book“ (Kasse) dürfen die manuelle Sitzverteilung
+   nicht mitschicken – die setzt nur setSeating („move“, Dispatch), und dort
+   trägt der Server den Namen ein. Zurücksetzen (null) beim Dazubuchen bleibt. */
+const BOOK_GROUP_ACTIONS = ["startNow", "addBacklog", "addPassenger", "removePassenger"];
+
+export function checkAction(a) {
+  if (!isObj(a) || typeof a.type !== "string") return { ok: false, field: "type" };
+  const bad = (field) => ({ ok: false, field });
+  switch (a.type) {
+    case "startNow": case "addBacklog": case "addPassenger": case "removePassenger": case "moveGroup": {
+      const p = groupProblem(a.group);
+      if (p) return bad(p);
+      if ((a.type === "addPassenger" || a.type === "removePassenger") && a.where !== "active" && a.where !== "backlog") return bad("where");
+      if (a.type === "moveGroup" && (!["active", "backlog"].includes(a.fromWhere) || !["active", "backlog"].includes(a.toWhere))) return bad("where");
+      if (BOOK_GROUP_ACTIONS.includes(a.type) && a.group.seatingManual != null) {
+        const { seatingManual, ...group } = a.group; // eslint-disable-line no-unused-vars
+        return { ok: true, action: { ...a, group } };
+      }
+      return { ok: true, action: a };
+    }
+    case "addBlock":
+      return blockOk(a.block) ? { ok: true, action: a } : bad("block");
+    case "setConfig": {
+      if (!isObj(a.patch)) return bad("patch");
+      for (const k of TEXT_CONFIG_KEYS) if (k in a.patch && !configValueOk(k, a.patch[k])) return bad(k);
+      return { ok: true, action: a };
+    }
+    case "saveSmsRule":
+      return smsRuleOk(a.rule) ? { ok: true, action: a } : bad("rule");
+    case "saveSmsTemplate":
+      return smsTemplateOk(a.template) ? { ok: true, action: a } : bad("template");
+    default:
+      return { ok: true, action: a };
+  }
+}
+
+/* ------------------------------------------------------------------ *
  *  applyAction(fleet, action) -> neue Flotte (pure)
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
  *  ausgeführt. Aktionen enthalten ts/ids, damit beide gleich rechnen.
@@ -396,15 +494,22 @@ export function duplicateTickets(fleet, group) {
 export function applyAction(fleet, a) {
   if (!Array.isArray(fleet)) return fleet;
   const map = (id, fn) => fleet.map((ac) => (ac.id === id ? fn({ ...ac }) : ac));
+  /* Statusregeln gelten auch auf dem Server, nicht nur über die Knöpfe:
+     sonst konnte z. B. ein Spotter per „land“ einen Flieger aus „außer
+     Betrieb“ holen oder die Kasse per „startNow“ einen Flug in der Luft
+     überschreiben (ohne Eintrag im Flugprotokoll). Verstößt eine Aktion
+     dagegen, bleibt der Flieger unverändert – auf Client und Server. */
+  const isFree = (ac) => ac.status === "frei" && !ac.active;
   switch (a && a.type) {
     case "startNow":
-      return map(a.acId, (ac) => ({ ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts }));
+      return map(a.acId, (ac) => (isFree(ac) && a.group ? { ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts } : ac));
     case "addBacklog":
       // Ohne Gruppe läge ein undefined im Backlog – jede spätere Aktion,
       // die den Backlog nach g.id durchsucht, würde daran werfen.
       return a.group ? map(a.acId, (ac) => ({ ...ac, backlog: [...(ac.backlog || []), a.group] })) : fleet;
     case "pullToBriefing":
       return map(a.acId, (ac) => {
+        if (!isFree(ac)) return ac;
         const bl = ac.backlog || [];
         const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
         if (!g) return ac;
@@ -414,9 +519,12 @@ export function applyAction(fleet, a) {
       // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
       return map(a.acId, (ac) => (ac.active && ac.status === "briefing" ? { ...ac, status: "boarded", active: { ...ac.active, boardedTs: a.ts } } : ac));
     case "takeoff":
-      return map(a.acId, (ac) => (ac.active ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
+      // Gestartet wird aus „Geboarded“ (Gäste sitzen im Flieger).
+      return map(a.acId, (ac) => (ac.active && ac.status === "boarded" ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
     case "land":
+      // Landen nur aus der Luft – sonst wäre „land“ ein Weg aus „außer Betrieb“.
       return map(a.acId, (ac) => {
+        if (ac.status !== "luft") return ac;
         const a0 = ac.active;
         const entry = a0 ? {
           ticket: a0.ticket || "", label: a0.label || a0.name || "",
@@ -438,7 +546,8 @@ export function applyAction(fleet, a) {
         };
       });
     case "cancelActive":
-      return map(a.acId, (ac) => ({ ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
+      // Zurück in den Backlog nur aus Briefing/Geboarded; ein Flug in der Luft endet mit „land“.
+      return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
     case "removeBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
     case "toggleAus":
@@ -446,7 +555,9 @@ export function applyAction(fleet, a) {
     case "addBlock":
       // Ohne Sperre gilt dasselbe wie bei addBacklog: kein undefined in
       // eine Liste legen, die später nach x.id gefiltert wird.
-      return a.block ? map(a.acId, (ac) => ({ ...ac, blocks: [...(ac.blocks || []), a.block] })) : fleet;
+      // Start/Ende müssen "HH:MM" sein (blockOk) – eine Zahl brachte hmToMs
+      // und damit Board, Auto-SMS und Buchungen zum Absturz.
+      return blockOk(a.block) ? map(a.acId, (ac) => ({ ...ac, blocks: [...(ac.blocks || []), a.block] })) : fleet;
     case "removeBlock":
       return map(a.acId, (ac) => ({ ...ac, blocks: (ac.blocks || []).filter((x) => x.id !== a.blockId) }));
     case "saveAircraft":
@@ -501,6 +612,14 @@ export function applyAction(fleet, a) {
       // Ohne Gruppe gibt es nichts zu verschieben; sonst landete ein
       // undefined im Ziel-Backlog bzw. eine leere Gruppe im Briefing.
       if (!a.group) return fleet;
+      // Verschoben wird die Gruppe, die dort wirklich steht (gleiche id) –
+      // und direkt ins Briefing nur auf einen freien Flieger, sonst würde
+      // dessen aktive Gruppe überschrieben.
+      const src = fromAc && (a.fromWhere === "active" ? fromAc.active : (fromAc.backlog || []).find((g) => g && g.id === a.groupId));
+      if (!src || src.id !== a.group.id) return fleet;
+      const toAc = fleet.find((ac) => ac.id === a.toAcId);
+      if (!toAc) return fleet;
+      if (a.toWhere === "active" && !(toAc.status === "frei" && !toAc.active) && !(toAc.id === fromAc.id && a.fromWhere === "active")) return fleet;
       return fleet.map((ac) => {
         let r = { ...ac };
         if (r.id === a.fromAcId) {
