@@ -642,7 +642,7 @@ function TwoFactorModal({ onClose }) {
       return d;
     } catch (_) { setBusy(false); setMsg({ ok: false, text: "Server nicht erreichbar" }); return null; }
   };
-  const start = async () => { const d = await call("/api/2fa/setup"); if (d) setSetup(d); };
+  const start = async () => { const d = await call("/api/2fa/setup", { password: pw }); if (d) { setSetup(d); setPw(""); } };
   const enable = async () => { const d = await call("/api/2fa/enable", { code }); if (d) { setEnabled(true); setSetup(null); setCode(""); setMsg({ ok: true, text: "Zwei-Faktor ist eingeschaltet. Ab der nächsten Anmeldung brauchst du den Code." }); } };
   const disable = async () => { const d = await call("/api/2fa/disable", { password: pw }); if (d) { setEnabled(false); setPw(""); setMsg({ ok: true, text: "Zwei-Faktor ist ausgeschaltet." }); } };
   const grouped = setup ? setup.secret.match(/.{1,4}/g).join(" ") : "";
@@ -654,7 +654,8 @@ function TwoFactorModal({ onClose }) {
           <>
             <p className="rb-hint" style={{ margin: 0 }}>Freiwillig, aber empfohlen: Zusätzlich zum Passwort fragt Airflow beim Anmelden nach einem 6-stelligen Code aus einer
               Authenticator-App (z. B. Google oder Microsoft Authenticator, Aegis, 2FAS). Wer nur das Passwort kennt, kommt nicht mehr hinein.</p>
-            <button className="rb-go" disabled={busy} onClick={start}><ShieldCheck size={16} /> Einrichten</button>
+            <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passwort zur Bestätigung" />
+            <button className="rb-go" disabled={busy || !pw} onClick={start}><ShieldCheck size={16} /> Einrichten</button>
           </>
         )}
         {setup && (
