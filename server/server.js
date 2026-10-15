@@ -50,8 +50,14 @@ const hashPwd = (pwd) => {
 const verifyPwd = (pwd, stored) => {
   const [salt, h] = (stored || "").split(":");
   if (!salt || !h) return false;
-  return pbkdf2Sync(pwd, salt, PBKDF2_ITERS, 32, "sha256").toString("hex") === h;
+  // Vergleich in konstanter Zeit (timingSafeEqual braucht gleich lange Puffer).
+  const got = pbkdf2Sync(pwd, salt, PBKDF2_ITERS, 32, "sha256");
+  const want = Buffer.from(h, "hex");
+  return want.length === got.length && timingSafeEqual(got, want);
 };
+/* Für unbekannte Benutzernamen wird trotzdem einmal PBKDF2 gerechnet –
+   sonst verrät die schnellere Antwort, dass es den Namen nicht gibt. */
+const DUMMY_HASH = hashPwd(randomBytes(16).toString("hex"));
 
 /* ================================================================== */
 /*  Benutzer-Persistenz                                               */
@@ -461,6 +467,7 @@ app.post("/api/login", (req, res) => {
   // pbkdf2Sync wirft bei allem, was kein String/Buffer ist. Ein fehlendes oder falsch
   // typisiertes Passwort ist ein Fehlversuch wie jeder andere - dieselbe 401, dieselbe
   // Zählung auf die Sperre, damit der Statuscode nicht verrät, ob es den Namen gibt.
+  if (!u && typeof password === "string") verifyPwd(password, DUMMY_HASH);
   if (!u || typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
     noteLoginFail(ip, username);
     audit("login_fail", { user: String(username || "").slice(0, 40), ip });
@@ -540,6 +547,13 @@ app.get("/api/2fa", auth, (req, res) => res.json({ enabled: !!req.user.totpEnabl
 app.post("/api/2fa/setup", auth, (req, res) => {
   const u = req.user;
   if (u.totpEnabled) return res.status(400).json({ error: "Zwei-Faktor ist bereits eingeschaltet" });
+  // Passwort erneut abfragen: sonst könnte, wer nur einen offenen Tab/Token hat,
+  // einen eigenen zweiten Faktor einrichten und den Besitzer aussperren.
+  const { password } = req.body || {};
+  if (typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
+    audit("2fa_setup_fail", { user: u.username, ip: req.ip });
+    return res.status(403).json({ error: "Passwort falsch" });
+  }
   u.totpPending = newSecret();
   saveUsers(users);
   res.json({ secret: u.totpPending, uri: otpauthUri(u.totpPending, u.username) });
@@ -576,6 +590,10 @@ app.delete("/api/users/:id/2fa", auth, requireAdmin, (req, res) => {
   if (!u) return res.status(404).json({ error: "Benutzer nicht gefunden" });
   delete u.totpSecret; delete u.totpLast; delete u.totpPending; u.totpEnabled = false;
   saveUsers(users);
+  // Handy verloren heißt oft: jemand anders hat es. Offene Sitzungen des Kontos
+  // beenden (nicht die des Admins selbst, falls er sein eigenes Konto zurücksetzt).
+  for (const [t, s] of sessions) if (s.userId === u.id && t !== req.token) sessions.delete(t);
+  kickRevokedSockets();
   audit("2fa_reset", { by: req.user.username, target: u.username });
   res.json({ ok: true });
 });
@@ -802,6 +820,17 @@ if (fs.existsSync(DIST)) {
   app.get("*", (_req, res) =>
     res.status(503).send("Frontend noch nicht gebaut. Bitte zuerst: npm run build"));
 }
+
+/* Eigene Fehlerbehandlung: Kaputtes JSON oder zu große Anfragen landeten
+   sonst bei der Express-Standardseite, die ohne NODE_ENV=production den
+   Stacktrace mit internen Pfaden zeigt. */
+app.use((err, req, res, _next) => { // eslint-disable-line no-unused-vars
+  const tooLarge = err && err.type === "entity.too.large";
+  const status = tooLarge ? 413 : err && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error("Unerwarteter Fehler in", req.method, req.path, "-", err && err.message);
+  if (res.headersSent) return;
+  res.status(status).json({ error: tooLarge ? "Anfrage zu groß" : status === 500 ? "Interner Fehler" : "Ungültige Anfrage" });
+});
 
 const server = http.createServer(app);
 

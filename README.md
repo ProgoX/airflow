@@ -198,9 +198,10 @@ Umgesetzt:
   und `blob:`-Frames bleiben für React und den Beladeplan-Druck erlaubt
 * **Zwei-Faktor-Anmeldung (freiwillig, jedes Konto)**: Code aus einer
   Authenticator-App (TOTP nach RFC 6238, 30 s, 6 Ziffern; ohne Fremdpaket).
-  Einrichten über das Schild-Symbol oben rechts; aktiv erst nach einem
+  Einrichten über das Schild-Symbol oben rechts (mit Passwort-Bestätigung); aktiv erst nach einem
   gültigen Bestätigungscode. Ein Code gilt nur einmal. Ausschalten mit
   Passwort; Handy verloren → Admin schaltet 2FA in der Benutzerverwaltung ab
+  und beendet dabei die offenen Sitzungen des Kontos
 * **Viewer sieht keine Gästedaten**: Der Server schickt der Rolle Viewer
   einen bereinigten Stand ohne Namen, Tickets, Telefonnummern, Kommentare,
   Gewichte, Sitzverteilung, Pilotendaten und SMS-Protokoll
@@ -224,6 +225,10 @@ Umgesetzt:
   Briefing nur auf einen freien Flieger – „außer Betrieb“ verlässt ein
   Flieger nur über den Aus-Knopf
 * CSV-Exporte neutralisieren Zellen, die Excel als Formel lesen würde
+* Passwortvergleich in konstanter Zeit; auch für unbekannte Benutzernamen
+  wird PBKDF2 gerechnet, damit die Antwortzeit nichts verrät
+* Eigene Fehlerbehandlung: kaputtes JSON / zu große Anfragen ergeben eine
+  kurze JSON-Fehlermeldung (400/413), nie einen Stacktrace mit Serverpfaden
 
 Offen / optional:
 

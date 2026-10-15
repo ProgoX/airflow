@@ -11,3 +11,10 @@ data/sessions.json
 data/*.tmp
 data/*.bak
 data/ERSTES-ADMIN-PASSWORT.txt
+
+# Geheimnisse und lokale Notizen nie versionieren
+.env
+.env.*
+*.pem
+*.key
+CLAUDE.local.md
