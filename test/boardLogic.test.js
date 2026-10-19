@@ -972,8 +972,8 @@ describe("unbekannter Aktionstyp", () => {
 describe("applyConfig", () => {
   test("setConfig mischt den Patch in die Konfiguration", () => {
     const config = { ...DEFAULT_CONFIG };
-    const out = applyConfig(config, { type: "setConfig", patch: { title: "Flugtag", autoPrint: false } });
-    assert.deepStrictEqual(out, { ...DEFAULT_CONFIG, title: "Flugtag", autoPrint: false });
+    const out = applyConfig(config, { type: "setConfig", patch: { subtitle: "Flugtag", autoPrint: false } });
+    assert.deepStrictEqual(out, { ...DEFAULT_CONFIG, subtitle: "Flugtag", autoPrint: false });
     assert.deepStrictEqual(config, DEFAULT_CONFIG, "die Eingangskonfiguration bleibt unverändert");
   });
 
@@ -1131,8 +1131,8 @@ describe("Rechte", () => {
   });
 
   test("setConfig kann Rechte und SMS-Einstellungen nicht überschreiben", () => {
-    const c = applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { title: "X", rights: { sms: ["viewer"] }, sms: { dryRun: false } } });
-    assert.equal(c.title, "X");
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { subtitle: "X", rights: { sms: ["viewer"] }, sms: { dryRun: false } } });
+    assert.equal(c.subtitle, "X");
     assert.deepStrictEqual(c.rights, DEFAULT_CONFIG.rights);
     assert.equal(c.sms.dryRun, true);
   });

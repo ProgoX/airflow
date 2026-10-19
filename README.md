@@ -63,10 +63,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   zum Sperr-Ende inaktiv (Kachel „GESPERRT“): keine Buchung, kein Dazubuchen,
   kein „Gäste holen“ – auch serverseitig. Danach ist er von selbst wieder aktiv;
   wartende Gruppen bleiben im Backlog.
-* **Zweiseitiger Beladeplan** zum Ausdrucken: Vorderseite mit Sitzen,
-  Gewichten, Gesamtmasse, Pilotenname, Ticketnummern, Passagier-Briefing-
-  Checkliste und Hinweis „Planungshilfe – es gilt das Flughandbuch“ (kein
-  Schwerpunkt, keine Kraftstoffzeile);
+* **Zweiseitiger Beladeplan** zum Ausdrucken: Vorderseite mit
+  Veranstaltungsname, Sitzen, Gewichten, „Leermasse + Kraftstoff“ als eine
+  Summe, Gesamtmasse, Pilotenname, Ticketnummern und Passagier-Briefing als
+  Liste untereinander (kein Schwerpunkt);
   Rückseite mit Haftungsbeschränkungserklärung und einem eigenen
   Unterschriftsfeld je Gast (Kind-Hinweis für Erziehungsberechtigte).
   Auto-Druck beim Wechsel ins Briefing ist in den Einstellungen abschaltbar.
@@ -78,8 +78,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 * **Tagesabschluss (DSGVO):** exportiert alle Daten und löscht anschließend
   Buchungen, Sperren, Statistik und Protokoll – Flotte, W&B und Einstellungen
   bleiben erhalten.
-* **Hell-/Dunkel-Modus**, konfigurierbare Texte (Titel, Untertitel,
-  Veranstaltung), Flotten-Export/-Import als JSON.
+* **Hell-/Dunkel-Modus**, konfigurierbare Texte (Untertitel, Veranstaltung;
+  der Titel „Airflow“ ist fest), Flotten-Export/-Import als JSON.
+  Einstellungen in der Reihenfolge: Anzeige & Texte, Flotte, Sichern &
+  Übertragen, SMS.
 * **Hinweise & Haftung:** dezente Schaltfläche unten rechts (und auf der
   Anmeldeseite) mit dem Haftungsausschluss: Planungshilfe, es gilt das
   Flughandbuch, der Pilot entscheidet.
