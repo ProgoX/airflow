@@ -4,7 +4,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-  checkAction, applyAction, applyConfig, DEFAULT_CONFIG, mayPerformAction,
+  checkAction, applyAction, applyConfig, DEFAULT_CONFIG, mayPerformAction, backlogWarnOf,
   blockRanges, slotTimes, blockedTarget, hmToMs, smsConfig,
 } from "../src/boardLogic.js";
 import { bookingsWithSlots } from "../src/smsLogic.js";
@@ -159,5 +159,38 @@ describe("Statusregeln im Reducer", () => {
     const f = [AC("A", { backlog: [{ id: "g1" }] }), AC("B")];
     const out = applyAction(f, { type: "moveGroup", fromAcId: "A", fromWhere: "backlog", groupId: "g1", toAcId: "B", toWhere: "backlog", group: { id: "andere" }, ts: 1 });
     assert.deepStrictEqual(out, f);
+  });
+});
+
+describe("Warteliste umsortieren (reorderBacklog)", () => {
+  const f = () => [AC("A", { backlog: [{ id: "g1" }, { id: "g2" }, { id: "g3" }] })];
+  const ids = (fl) => by(fl, "A").backlog.map((g) => g.id);
+  test("nach vorne, nach hinten, ans Ende", () => {
+    assert.deepStrictEqual(ids(applyAction(f(), { type: "reorderBacklog", acId: "A", groupId: "g3", toIndex: 0 })), ["g3", "g1", "g2"]);
+    assert.deepStrictEqual(ids(applyAction(f(), { type: "reorderBacklog", acId: "A", groupId: "g1", toIndex: 1 })), ["g2", "g1", "g3"]);
+    assert.deepStrictEqual(ids(applyAction(f(), { type: "reorderBacklog", acId: "A", groupId: "g1", toIndex: 99 })), ["g2", "g3", "g1"]);
+  });
+  test("unbekannte Gruppe oder gleiche Position ändert nichts", () => {
+    const fl = f();
+    assert.deepStrictEqual(applyAction(fl, { type: "reorderBacklog", acId: "A", groupId: "x", toIndex: 0 }), fl);
+    assert.deepStrictEqual(ids(applyAction(fl, { type: "reorderBacklog", acId: "A", groupId: "g2", toIndex: 1 })), ["g1", "g2", "g3"]);
+  });
+  test("Recht: Gruppen umsetzen (Dispatch), nicht Kasse; Inhalt wird geprüft", () => {
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "dispatch", "reorderBacklog"), true);
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "kasse", "reorderBacklog"), false);
+    assert.equal(checkAction({ type: "reorderBacklog", acId: "A", groupId: "g1", toIndex: 2 }).ok, true);
+    assert.equal(checkAction({ type: "reorderBacklog", acId: "A", groupId: "g1", toIndex: -1 }).ok, false);
+    assert.equal(checkAction({ type: "reorderBacklog", acId: "A", groupId: "g1", toIndex: "1" }).ok, false);
+  });
+});
+
+describe("Hinweis volle Warteliste (backlogWarn)", () => {
+  test("Standard 3, einstellbar 1–50, falsche Werte werden abgelehnt", () => {
+    assert.equal(backlogWarnOf(DEFAULT_CONFIG), 3);
+    assert.equal(backlogWarnOf(applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { backlogWarn: 5 } })), 5);
+    assert.equal(checkAction({ type: "setConfig", patch: { backlogWarn: 0 } }).ok, false);
+    assert.equal(checkAction({ type: "setConfig", patch: { backlogWarn: "4" } }).ok, false);
+    assert.equal(backlogWarnOf(applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { backlogWarn: 99 } })), 3);
+    assert.equal(backlogWarnOf({}), 3);
   });
 });

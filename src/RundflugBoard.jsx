@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
-  RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
+  RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
@@ -898,6 +898,7 @@ function Board() {
   const land = (id) => dispatch({ type: "land", acId: id, ts: Date.now() });
   const cancelActive = (id, back) => dispatch({ type: "cancelActive", acId: id, back });
   const removeBacklog = (id, gId) => dispatch({ type: "removeBacklog", acId: id, groupId: gId });
+  const reorderBacklog = (id, gId, toIndex) => dispatch({ type: "reorderBacklog", acId: id, groupId: gId, toIndex });
   const toggleAus = (id) => dispatch({ type: "toggleAus", acId: id });
   const addBlock = (id, b) => dispatch({ type: "addBlock", acId: id, block: { id: uid(), ...b } });
   const removeBlock = (id, bId) => dispatch({ type: "removeBlock", acId: id, blockId: bId });
@@ -1067,7 +1068,7 @@ function Board() {
       {view === "board" ? (
         <main className="rb-grid">
           {fleet.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={role} perm={perm}
+            <Strip key={ac.id} ac={ac} role={role} perm={perm} backlogWarn={backlogWarnOf(cfg)}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
                 if (isBlockedNow(ac, Date.now())) return;
@@ -1080,11 +1081,11 @@ function Board() {
           ))}
         </main>
       ) : (
-        <BookingsView fleet={fleet} onOpen={(id) => setDetailId(id)} />
+        <BookingsView fleet={fleet} backlogWarn={backlogWarnOf(cfg)} canReorder={perm.move} onReorder={reorderBacklog} onOpen={(id) => setDetailId(id)} />
       )}
 
       {booking && (
-        <BookingModal fleet={fleet} onClose={() => setBooking(false)}
+        <BookingModal fleet={fleet} backlogWarn={backlogWarnOf(cfg)} onClose={() => setBooking(false)}
           onStartNow={(id, g) => {
             startNow(id, g);
             // Die Kasse druckt nicht: den Beladeplan holt die Groundcrew selbst (Detail → „Beladeplan“).
@@ -1101,7 +1102,7 @@ function Board() {
           onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
           onPrint={(g) => printForBriefing(detail, g)}
-          onRemove={(g) => removeBacklog(detail.id, g)} onToggleAus={() => toggleAus(detail.id)}
+          onRemove={(g) => removeBacklog(detail.id, g)} onReorder={(g, to) => reorderBacklog(detail.id, g, to)} onToggleAus={() => toggleAus(detail.id)}
           onAddBlock={(b) => addBlock(detail.id, b)} onRemoveBlock={(b) => removeBlock(detail.id, b)}
           onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
@@ -1125,7 +1126,7 @@ function Board() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, role, perm, onOpen, onPrimary }) {
+function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
   const blocked = isBlockedNow(ac, Date.now());
   const s = blocked ? STATUS.gesperrt : STATUS[ac.status];
   const a = ac.active;
@@ -1208,6 +1209,11 @@ function Strip({ ac, role, perm, onOpen, onPrimary }) {
               Backlog {ac.backlog.length}
             </span>
           )}
+          {ac.backlog.length >= backlogWarn && (
+            <span className="rb-backlog-info" title={`Schon ${ac.backlog.length} Gruppen warten (Hinweis ab ${backlogWarn})`} aria-label={`Hinweis: ${ac.backlog.length} Gruppen warten`}>
+              <Info size={13} />
+            </span>
+          )}
           <span className="rb-open-hint">Details <ChevronRight size={13} /></span>
         </div>
       </button>
@@ -1233,7 +1239,7 @@ function Stat({ color, value, label, sub }) {
 /* ================================================================== */
 /*  Booking Modal                                                     */
 /* ================================================================== */
-function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
+function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, backlogWarn }) {
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
@@ -1465,6 +1471,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
                       <span><Gauge size={11} /> CG {o.ev.cg.toFixed(2)} <em>({num(o.ac.wb.cgFwd).toFixed(2)}–{num(o.ac.wb.cgAft).toFixed(2)})</em></span>
                     </div>
                     {!free && <span className="rb-ac-busy">nur Backlog möglich</span>}
+                    {o.kind === "new" && (o.ac.backlog || []).length >= backlogWarn && (
+                      <span className="rb-ac-backlog-info"><Info size={11} /> {o.ac.backlog.length} Gruppen warten schon</span>
+                    )}
                     {capOf(o.ac) === guests && <span className="rb-ac-full-badge">voll besetzt</span>}
                   </button>
                 );
@@ -1503,6 +1512,11 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup }) {
         )}
       </div>
 
+      {chosen && chosen.kind === "new" && (chosen.ac.backlog || []).length >= backlogWarn && (
+        <div className="rb-empty2 rb-backlog-hint" role="status">
+          <Info size={14} /> Bei {chosen.ac.reg} warten schon {chosen.ac.backlog.length} Gruppen – voraussichtlich dran gegen {fmtHM(nextSlotMs(chosen.ac, Date.now()))}. Ein anderer Flieger ist evtl. früher frei.
+        </div>
+      )}
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>Abbrechen</button>
         {isJoin ? (
@@ -1879,7 +1893,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm,
 /*  Detail Modal                                                      */
 /* ================================================================== */
 function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
-  onRemove, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
+  onRemove, onReorder, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const blocked = isBlockedNow(ac, Date.now());
   const s = blocked ? STATUS.gesperrt : STATUS[ac.status];
@@ -1894,6 +1908,8 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
   // Move group state
   const [moveFor, setMoveFor] = useState(null); // {where, group, groupId?}
   const [seatFor, setSeatFor] = useState(null);   // {where, groupId?} – Sitzverteilung bearbeiten
+  const [dragId, setDragId] = useState(null);     // Warteliste umsortieren per Ziehen
+  const [dragOver, setDragOver] = useState(null);
 
   const addBlk = () => {
     // hmToMs legt Start und Ende auf den heutigen Tag – eine Sperre über
@@ -1956,9 +1972,21 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
         <div className="rb-block">
           <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4></div>
           {ac.backlog.length === 0 && <div className="rb-empty2">Keine wartenden Gruppen.</div>}
-          {ac.backlog.map((g) => (
-            <div key={g.id} className="rb-bl-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          {ac.backlog.map((g, bi) => (
+            <div key={g.id} className={"rb-bl-row" + (dragOver === g.id ? " rb-drop" : "")} style={{ flexDirection: "column", alignItems: "stretch" }}
+              draggable={perm.move} onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", g.id); setDragId(g.id); }}
+              onDragEnd={() => { setDragId(null); setDragOver(null); }}
+              onDragOver={(e) => { if (perm.move && dragId && dragId !== g.id) { e.preventDefault(); setDragOver(g.id); } }}
+              onDragLeave={() => setDragOver((x) => (x === g.id ? null : x))}
+              onDrop={(e) => { e.preventDefault(); if (dragId && dragId !== g.id) onReorder(dragId, bi); setDragId(null); setDragOver(null); }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                {perm.move && ac.backlog.length > 1 && (
+                  <div className="rb-order">
+                    <button className="rb-order-btn" title="Früher" aria-label="Früher" disabled={bi === 0} onClick={() => onReorder(g.id, bi - 1)}><ChevronUp size={14} /></button>
+                    <GripVertical size={14} className="rb-grip" aria-hidden="true" />
+                    <button className="rb-order-btn" title="Später" aria-label="Später" disabled={bi === ac.backlog.length - 1} onClick={() => onReorder(g.id, bi + 1)}><ChevronDown size={14} /></button>
+                  </div>
+                )}
                 <div className="rb-bl-info">
                   <span className="rb-grp-name" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     {g.label || g.name || "Gruppe"}
@@ -2315,8 +2343,10 @@ function SmsSettings({ cfg, onAction }) {
 /* Buchungen: eine waagerechte Lane pro Flieger, die Gruppen in zeitlicher
    Reihenfolge – links die laufende (Briefing/Geboarded/in der Luft), danach
    die wartenden mit ihrer voraussichtlichen Slot-Zeit (wie auf der Kachel). */
-function BookingsView({ fleet, onOpen }) {
+function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   const nowMs = Date.now();
+  const [drag, setDrag] = useState(null);       // { acId, groupId }
+  const [dragOver, setDragOver] = useState(null);
   const kindMeta = {
     luft: { label: "in der Luft", color: STATUS.luft.color },
     briefing: { label: "Briefing", color: STATUS.briefing.color },
@@ -2333,7 +2363,7 @@ function BookingsView({ fleet, onOpen }) {
     const starts = slotTimes(ac, nowMs).backlogStarts;
     (ac.backlog || []).forEach((g, i) => {
       const t = starts[i];
-      items.push({ g, kind: "backlog", when: ac.status === "aus" ? "–" : t == null ? "" : t <= nowMs + 60000 ? "jetzt" : `ca. ${fmtHM(t)}` });
+      items.push({ g, kind: "backlog", bi: i, when: ac.status === "aus" ? "–" : t == null ? "" : t <= nowMs + 60000 ? "jetzt" : `ca. ${fmtHM(t)}` });
     });
     return { ac, items };
   });
@@ -2356,14 +2386,27 @@ function BookingsView({ fleet, onOpen }) {
                   <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
                   <span className="rb-lane-type">{ac.type}</span>
                   <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
-                  <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}</span>
+                  <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}
+                    {(ac.backlog || []).length >= backlogWarn && <span className="rb-backlog-info" title={`Schon ${ac.backlog.length} Gruppen warten (Hinweis ab ${backlogWarn})`}><Info size={13} /></span>}
+                  </span>
                 </button>
                 <div className="rb-lane-track">
                   {items.length === 0 && <div className="rb-lane-empty">{ac.status === "aus" ? "außer Betrieb" : "keine Buchungen"}</div>}
-                  {items.map(({ g, kind, when }, i) => {
+                  {items.map(({ g, kind, when, bi }, i) => {
                     const m = kindMeta[kind];
+                    const movable = canReorder && kind === "backlog";
+                    const n = (ac.backlog || []).length;
                     return (
-                      <button key={g.id || i} className="rb-booking-card rb-lane-card" style={{ borderColor: m.color + "66" }} onClick={() => onOpen(ac.id)}>
+                      <div key={g.id || i} role="button" tabIndex={0}
+                        className={"rb-booking-card rb-lane-card" + (dragOver === g.id ? " rb-drop" : "")}
+                        style={{ borderColor: m.color + "66" }}
+                        onClick={() => onOpen(ac.id)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(ac.id); }}
+                        draggable={movable}
+                        onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", g.id); setDrag({ acId: ac.id, groupId: g.id }); }}
+                        onDragEnd={() => { setDrag(null); setDragOver(null); }}
+                        onDragOver={(e) => { if (movable && drag && drag.acId === ac.id && drag.groupId !== g.id) { e.preventDefault(); setDragOver(g.id); } }}
+                        onDragLeave={() => setDragOver((x) => (x === g.id ? null : x))}
+                        onDrop={(e) => { e.preventDefault(); if (drag && drag.acId === ac.id && drag.groupId !== g.id) onReorder(ac.id, drag.groupId, bi); setDrag(null); setDragOver(null); }}>
                         <div className="rb-booking-head">
                           <span className="rb-lane-pos">{i + 1}</span>
                           <span className="rb-lane-when">{when}</span>
@@ -2375,7 +2418,14 @@ function BookingsView({ fleet, onOpen }) {
                           {g.ticket && <span>#{g.ticket}</span>}
                           <SmsChip g={g} />
                         </div>
-                      </button>
+                        {movable && n > 1 && (
+                          <div className="rb-order rb-order-row" onClick={(e) => e.stopPropagation()}>
+                            <button className="rb-order-btn" title="Früher" aria-label="Früher" disabled={bi === 0} onClick={() => onReorder(ac.id, g.id, bi - 1)}><ChevronLeft size={14} /></button>
+                            <GripVertical size={14} className="rb-grip" aria-hidden="true" />
+                            <button className="rb-order-btn" title="Später" aria-label="Später" disabled={bi === n - 1} onClick={() => onReorder(ac.id, g.id, bi + 1)}><ChevronRight size={14} /></button>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -2501,6 +2551,11 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         <label className="rb-kid-check" style={{ marginTop: 10 }}>
           <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
         </label>
+        <div className="rb-field rb-backlog-warn-field" style={{ marginTop: 10 }}>
+          <label>Info-Symbol, wenn so viele Gruppen an einem Flieger warten</label>
+          <input type="number" min="1" max="50" value={backlogWarnOf(cfg)}
+            onChange={(e) => { const v = Math.round(Number(e.target.value)); if (v >= 1 && v <= 50) onSaveConfig({ backlogWarn: v }); }} />
+        </div>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
           {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
           <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
@@ -2854,7 +2909,13 @@ const CSS = `
 .rb-lane-when{font-family:var(--font-mono);font-size:12.5px;font-weight:700;}
 .rb-lane-empty{align-self:center;font-size:12.5px;color:var(--txt3);padding:0 6px;}
 @media (max-width:640px){.rb-lane{flex-direction:column;}.rb-lane-head{flex:none;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;width:100%;}.rb-lane-count{margin:0 0 0 auto;}}
-.rb-booking-card{text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;}
+.rb-booking-card{text-align:left;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:13px;padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;}
+.rb-order{display:flex;flex-direction:column;align-items:center;gap:2px;margin-right:8px;color:var(--txt3);}
+.rb-order-row{flex-direction:row;justify-content:flex-start;gap:6px;margin:2px 0 0;border-top:1px solid var(--line);padding-top:6px;}
+.rb-order-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:24px;background:var(--raised);border:1px solid var(--line);border-radius:7px;color:var(--txt);cursor:pointer;}
+.rb-order-btn:disabled{opacity:.35;cursor:default;}
+.rb-grip{cursor:grab;}
+.rb-drop{outline:2px dashed var(--accent, #22D3EE);outline-offset:2px;}
 .rb-booking-card:hover{filter:brightness(1.08);}
 .rb-booking-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
 .rb-booking-status{margin-left:auto;color:#04212a;font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 8px;text-transform:uppercase;letter-spacing:.03em;}
@@ -2951,6 +3012,10 @@ const CSS = `
 .rb-air{display:flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:13px;color:var(--txt);margin-top:5px;}
 .rb-strip-foot{display:flex;align-items:center;gap:10px;margin-top:auto;flex-wrap:wrap;}
 .rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
+.rb-backlog-info{display:inline-flex;align-items:center;color:#F5B544;margin-left:4px;vertical-align:middle;cursor:help;}
+.rb-ac-backlog-info{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#F5B544;}
+.rb-backlog-hint{color:#F5B544;border-color:rgba(245,181,68,.4);margin:0 0 10px;}
+.rb-backlog-warn-field input{width:90px;}
 .rb-slot{display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 8px;}
 .rb-slot em{font-style:normal;opacity:.75;}
 .rb-ac-slot{display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;font-weight:700;}
