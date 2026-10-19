@@ -66,6 +66,8 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   Admin immer): Megafon-Symbol oben rechts – Text an alle oder an ausgewählte
   Rollen. Bei den Empfängern erscheint ein Overlay, das quittiert werden muss;
   der Absender sieht je Nachricht, wer quittiert hat und wer noch nicht.
+  „Zurückrufen“ blendet sie bei allen aus, die noch nicht quittiert haben
+  (auch sofort auf offenen Tablets); Quittungen bleiben sichtbar.
   Nachrichten bleiben 24 Stunden, der Tagesabschluss löscht sie; im Protokoll
   stehen nur Absender, Rollen und Textlänge.
 * **Ansicht als Rolle (Admin):** Auswahlfeld oben rechts – das Board so sehen,

@@ -41,7 +41,7 @@ export const messageRecipients = (msg, users) =>
 export function messagesFor(messages, user, canManage, users, now) {
   const list = pruneMessages(messages, now);
   const inbox = list
-    .filter((m) => m.roles.includes(user.role) && m.fromId !== user.id && !(m.acks && m.acks[user.id]))
+    .filter((m) => !m.recalled && m.roles.includes(user.role) && m.fromId !== user.id && !(m.acks && m.acks[user.id]))
     .map((m) => ({ id: m.id, ts: m.ts, from: m.from, text: m.text }))
     .reverse(); // älteste zuerst quittieren
   const sent = canManage ? list.map((m) => {
@@ -49,6 +49,7 @@ export function messagesFor(messages, user, canManage, users, now) {
     const rec = messageRecipients(m, users);
     return {
       id: m.id, ts: m.ts, from: m.from, text: m.text, roles: m.roles,
+      recalled: m.recalled ? { by: m.recalled.by, ts: m.recalled.ts } : null,
       acked: rec.filter((u) => acks[u.id]).map((u) => ({ username: u.username, role: u.role, ts: acks[u.id].ts })),
       open: rec.filter((u) => !acks[u.id]).map((u) => ({ username: u.username, role: u.role })),
     };
@@ -60,8 +61,13 @@ export function messagesFor(messages, user, canManage, users, now) {
    quittieren; eine zweite Quittung ändert nichts. */
 export function ackMessage(messages, id, user, now) {
   return (messages || []).map((m) => {
-    if (!m || m.id !== id || !m.roles.includes(user.role) || m.fromId === user.id) return m;
+    if (!m || m.id !== id || m.recalled || !m.roles.includes(user.role) || m.fromId === user.id) return m;
     if (m.acks && m.acks[user.id]) return m;
     return { ...m, acks: { ...(m.acks || {}), [user.id]: { ts: now } } };
   });
 }
+
+/* Nachricht zurückrufen (pure): Wer noch nicht quittiert hat, sieht sie nicht
+   mehr; Quittungen bleiben stehen. Einmal zurückgerufen bleibt sie es. */
+export const recallMessage = (messages, id, user, now) =>
+  (messages || []).map((m) => (m && m.id === id && !m.recalled ? { ...m, recalled: { by: user.username, ts: now } } : m));
