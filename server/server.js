@@ -14,7 +14,7 @@ import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
 import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
-import { normalizeMessageInput, messagesFor, ackMessage, pruneMessages } from "../src/messageLogic.js";
+import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages } from "../src/messageLogic.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
@@ -767,6 +767,16 @@ app.post("/api/messages", auth, (req, res) => {
   // Im Protokoll nur Absender, Rollen und Länge – nicht den Text.
   audit("message_send", { by: req.user.username, roles: n.roles, len: n.text.length });
   res.json({ ok: true, id: msg.id });
+});
+app.post("/api/messages/:id/recall", auth, (req, res) => {
+  if (!can(state.config, req.user.role, "message")) return res.status(403).json({ error: "Nicht erlaubt" });
+  const m = (state.messages || []).find((x) => x && x.id === req.params.id);
+  if (!m) return res.status(404).json({ error: "Nachricht nicht gefunden" });
+  state.messages = recallMessage(state.messages, m.id, req.user, Date.now());
+  persist();
+  broadcast();
+  audit("message_recall", { by: req.user.username, id: m.id });
+  res.json({ ok: true });
 });
 app.post("/api/messages/:id/ack", auth, (req, res) => {
   const before = state.messages || [];

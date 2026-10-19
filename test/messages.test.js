@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeMessageInput, messagesFor, ackMessage, pruneMessages, MESSAGE_ROLES, MSG_TEXT_MAX, MSG_KEEP_MS } from "../src/messageLogic.js";
+import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages, MESSAGE_ROLES, MSG_TEXT_MAX, MSG_KEEP_MS } from "../src/messageLogic.js";
 import { can, DEFAULT_CONFIG } from "../src/boardLogic.js";
 
 const users = [
@@ -45,5 +45,16 @@ describe("Nachrichten an Helfer", () => {
     assert.equal(can(DEFAULT_CONFIG, "dispatch", "message"), true);
     assert.equal(can(DEFAULT_CONFIG, "admin", "message"), true);
     assert.equal(can(DEFAULT_CONFIG, "kasse", "message"), false);
+  });
+  test("Zurückrufen: Overlay weg für alle, die noch nicht quittiert haben; Quittungen bleiben", () => {
+    let m = ackMessage([msg()], "m1", users[1], 1500);              // Kasse hat quittiert
+    m = recallMessage(m, "m1", users[0], 1800);
+    assert.deepStrictEqual(m[0].recalled, { by: "disp", ts: 1800 });
+    assert.equal(messagesFor(m, users[2], false, users, 2000).inbox.length, 0, "Groundcrew sieht sie nicht mehr");
+    const sent = messagesFor(m, users[0], true, users, 2000).sent[0];
+    assert.deepStrictEqual(sent.recalled, { by: "disp", ts: 1800 });
+    assert.deepStrictEqual(sent.acked.map((u) => u.username), ["kasse1"]);
+    assert.deepStrictEqual(ackMessage(m, "m1", users[2], 1900), m, "nach dem Rückruf keine Quittung mehr");
+    assert.deepStrictEqual(recallMessage(m, "m1", users[3], 1900)[0].recalled.ts, 1800, "zweiter Rückruf ändert nichts");
   });
 });

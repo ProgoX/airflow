@@ -2414,6 +2414,13 @@ function MessagesModal({ sent, onClose }) {
     } catch (_) { setMsg({ ok: false, text: "Server nicht erreichbar" }); }
     setBusy(false);
   };
+  const recall = async (id) => {
+    if (!confirm("Nachricht zurückrufen? Wer sie noch nicht quittiert hat, sieht sie dann nicht mehr.")) return;
+    try {
+      const r = await apiFetch(`/api/messages/${id}/recall`, { method: "POST", body: {} });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); setMsg({ ok: false, text: d.error || "Fehler" }); }
+    } catch (_) { setMsg({ ok: false, text: "Server nicht erreichbar" }); }
+  };
   const roleList = (rs) => (rs.length === MESSAGE_ROLES.length ? "alle" : rs.map((r) => (ROLE_META[r] || {}).label || r).join(", "));
   return (
     <Modal onClose={onClose} title="Nachricht an Helfer" accent="#22D3EE">
@@ -2435,10 +2442,13 @@ function MessagesModal({ sent, onClose }) {
         <h4 style={{ margin: "14px 0 0" }}>Gesendet (letzte 24 Stunden)</h4>
         {sent.length === 0 && <div className="rb-empty2">Noch keine Nachrichten.</div>}
         {sent.map((m) => (
-          <div key={m.id} className="rb-msg-row">
+          <div key={m.id} className={"rb-msg-row" + (m.recalled ? " rb-msg-recalled" : "")}>
             <div className="rb-msg-top"><b>{fmtHM(m.ts)}</b> · {m.from} → {roleList(m.roles)}
               <span className="rb-msg-count" style={{ color: m.open.length ? AMBER : STATUS.frei.color }}>{m.acked.length}/{m.acked.length + m.open.length} quittiert</span>
             </div>
+            {m.recalled
+              ? <div className="rb-msg-recall-note"><X size={12} /> zurückgerufen {fmtHM(m.recalled.ts)} von {m.recalled.by}</div>
+              : <button className="rb-mini rb-msg-recall" onClick={() => recall(m.id)}><X size={13} /> Zurückrufen</button>}
             <p className="rb-msg-text">{m.text}</p>
             <div className="rb-msg-who">
               {m.acked.map((u) => <span key={"a" + u.username} className="rb-msg-ok" title={`quittiert ${fmtHM(u.ts)}`}><Check size={11} /> {u.username}</span>)}
@@ -3133,6 +3143,10 @@ const CSS = `
 .rb-push-head{display:flex;align-items:center;gap:9px;font-family:var(--font-head);font-size:17px;font-weight:700;color:#22D3EE;}
 .rb-push-head em{margin-left:auto;font-style:normal;font-family:var(--font-mono);font-size:13px;color:var(--txt2);}
 .rb-push-text{font-size:19px;line-height:1.45;margin:0;white-space:pre-wrap;word-break:break-word;}
+.rb-msg-recalled{opacity:.7;}
+.rb-msg-recalled .rb-msg-text{text-decoration:line-through;}
+.rb-msg-recall-note{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:#F0506E;}
+.rb-msg-recall{align-self:flex-start;}
 .rb-msg-row{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;}
 .rb-msg-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
 .rb-msg-top b{color:var(--txt);font-family:var(--font-mono);}
