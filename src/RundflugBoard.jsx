@@ -5,6 +5,7 @@ import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, Aler
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
+import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 
 /* ================================================================== *
@@ -974,6 +975,7 @@ function Board() {
     <SmsContext.Provider value={smsCtx}>
     <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
       <style>{CSS}</style>
+      <div className="rb-watermark" aria-hidden="true" style={{ backgroundImage: `url(${LOGO_URL})` }} />
       <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
       <div className="rb-version rb-version-fixed">Version {APP_VERSION}</div>
       <button type="button" className="rb-disclaimer-btn" onClick={() => setShowDisclaimer(true)} title="Hinweise & Haftung"><Info size={12} /> Hinweise &amp; Haftung</button>
@@ -2849,8 +2851,13 @@ const CSS = `
   --font-head:'Oswald','Arial Narrow',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
   --font-mono:'JetBrains Mono',ui-monospace,'Cascadia Mono','Segoe UI Mono',Consolas,'Liberation Mono',Menlo,monospace;
   font-family:var(--font-ui);background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.06),transparent 60%),var(--bg);
-  color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;}
+  color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;
+  position:relative;isolation:isolate;}
 .rb-root *{box-sizing:border-box;}
+/* Vereinslogo als großes, blasses Wasserzeichen: z-index -1 im eigenen
+   Stapelkontext von .rb-root - über dem Hintergrund, unter allen Inhalten. */
+.rb-watermark{position:fixed;inset:0;z-index:-1;pointer-events:none;background-repeat:no-repeat;background-position:center 55%;background-size:min(78vmin,820px);opacity:.07;}
+.rb-root.rb-light .rb-watermark{opacity:.08;}
 .rb-loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100vh;color:var(--txt2);}
 .rb-login-bg{display:flex;align-items:center;justify-content:center;padding:20px;}
 .rb-login-card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:36px 32px;box-shadow:0 24px 70px rgba(0,0,0,.5);}

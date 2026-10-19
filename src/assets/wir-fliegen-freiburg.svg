@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="Wir fliegen Freiburg">
+  <!-- Nachbau des Aufklebers „Wir fliegen Freiburg“. Das i in FLiEGEN ist
+       ein punktloses ı mit Herz; FL / ı / EGEN stehen getrennt, damit das Herz
+       unabhängig von der Systemschrift über dem i sitzt. -->
+  <circle cx="200" cy="200" r="200" fill="#2D3AB8"/>
+  <g fill="#FFFFFF" font-family="'Segoe UI','Helvetica Neue',Roboto,Arial,sans-serif">
+    <text x="200" y="152" font-size="66" text-anchor="middle" letter-spacing="2">WIR</text>
+    <g font-size="74" font-weight="700">
+      <text x="141" y="232" text-anchor="end">FL</text>
+      <text x="152" y="232" text-anchor="middle">ı</text>
+      <text x="163" y="232" text-anchor="start">EGEN</text>
+    </g>
+    <text x="200" y="304" font-size="64" text-anchor="middle" letter-spacing="1">FREIBURG</text>
+  </g>
+  <path fill="#E5383B" d="M152 186c-1.6-1.6-9-6.6-9-11.6a4.6 4.6 0 0 1 9-1.6a4.6 4.6 0 0 1 9 1.6c0 5-7.4 10-9 11.6z"/>
+</svg>
