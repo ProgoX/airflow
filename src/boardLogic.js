@@ -106,8 +106,11 @@ export function mayPerformAction(config, role, type) {
   return !!cap && can(config, role, cap);
 }
 
+/* Der Name der App steht fest und ist nicht über die Einstellungen änderbar. */
+export const APP_TITLE = "Airflow";
+
 export const DEFAULT_CONFIG = {
-  title: "Rundflug-Dispatch",
+  title: APP_TITLE,
   subtitle: "Open Airport Freiburg",
   eventName: "",
   autoPrint: true,
@@ -117,7 +120,8 @@ export const DEFAULT_CONFIG = {
 /* Nur diese Felder ändert setConfig. Vorher wurde jeder Schlüssel
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
-export const TEXT_CONFIG_KEYS = ["title", "subtitle", "eventName", "autoPrint"];
+// "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint"];
 export const CONFIG_TEXT_MAX = 120;
 export const configValueOk = (k, v) => (k === "autoPrint" ? typeof v === "boolean" : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
 

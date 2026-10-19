@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
@@ -62,8 +62,9 @@ function buildSheetHTML(ac, g, cfg) {
   const mtow = num(wb.mtow);
   const total = g.totalKg != null ? Math.round(g.totalKg) : 0;
   const overW = total > mtow;
-  // Schwerpunkt und Kraftstoff stehen bewusst nicht auf dem Ausdruck (Wunsch Flugbetrieb);
-  // verbindlich ist ohnehin die Rechnung des Piloten nach Flughandbuch.
+  // Der Schwerpunkt steht bewusst nicht auf dem Ausdruck, der Kraftstoff nur zusammen
+  // mit der Leermasse (Wunsch Flugbetrieb); verbindlich ist die Rechnung des Piloten.
+  const emptyFuel = Math.round((num(wb.emptyW) + num(wb.fuelW)) * 10) / 10;
   const ev = cfg && cfg.eventName ? esc(cfg.eventName) : "__________________________";
   const guestRows = rows.map((r) => `<tr><td>${esc(r.seat)}</td><td>${esc(r.name)}${r.child ? " <b>(Kind)</b>" : ""}</td><td>${esc(r.ticket)}</td><td class="num">${esc(r.w)} kg</td></tr>`).join("");
   const briefItems = ["Gesundheit / Alter", "Verhalten an Bord", "Headset", "Anschnallgurt", "Notausgang", "Notausr&uuml;stung", "Haftungsfreistellung siehe R&uuml;ckseite"];
@@ -85,11 +86,10 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 .card b{display:block;font-size:9pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:3px;}
 .ok{color:#137a3f;} .bad{color:#b00020;font-weight:800;}
 .pilot{font-size:13pt;margin:0 0 8px;padding:6px 10px;border:1.5px solid #000;border-radius:6px;display:inline-block;}
-.disc{margin-top:12px;font-size:8.5pt;color:#444;line-height:1.4;}
 .cmt{margin-top:12px;font-size:11pt;border:1px solid #999;border-radius:6px;padding:8px 10px;}
 .brief{margin-top:14px;border:1px solid #999;border-radius:6px;padding:9px 11px;}
 .brief .bh{font-size:9.5pt;text-transform:uppercase;letter-spacing:.5px;color:#555;margin-bottom:8px;font-weight:bold;}
-.bgrid{display:flex;flex-wrap:wrap;gap:9px 22px;font-size:11pt;}
+.bgrid{display:flex;flex-direction:column;gap:7px;font-size:11pt;}
 .ck{display:inline-flex;align-items:center;gap:8px;}
 .ck i{width:14px;height:14px;border:1.6px solid #000;border-radius:2px;display:inline-block;}
 .back{page-break-before:always;}
@@ -105,7 +105,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
 </style></head><body>
 <div class="hd">
   <div><div class="reg">${esc(ac.reg)}</div><div class="type">${esc(ac.type)}</div></div>
-  <div class="meta"><div><b>BELADEPLAN</b></div><div>${esc(cfg && cfg.title ? cfg.title : "Rundflug-Dispatch")}</div><div>${dt}</div></div>
+  <div class="meta"><div><b>BELADEPLAN</b></div>${cfg && cfg.eventName ? `<div><b>${esc(cfg.eventName)}</b></div>` : ""}<div>${APP_TITLE}</div><div>${dt}</div></div>
 </div>
 <div class="pilot"><b>Pilot:</b> ${ac.pilotName ? esc(ac.pilotName) : "_______________________________"}</div>
 <div style="font-size:12pt;margin-bottom:4px;"><b>${esc(g.label || g.name || "Gruppe")}</b>${g.ticket ? " &middot; Ticket #" + esc(g.ticket) : ""} &middot; ${num(g.guests)} ${num(g.guests) === 1 ? "Gast" : "Gäste"}${g.durationMin ? " &middot; " + esc(g.durationMin) + " min" : ""}</div>
@@ -114,16 +114,15 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
   <tbody>
     ${guestRows}
     <tr><td colspan="3">Pilot${ac.pilotName ? " &middot; " + esc(ac.pilotName) : ""}</td><td class="num">${esc(num(wb.pilotW))} kg</td></tr>
-    <tr><td colspan="3">Leermasse</td><td class="num">${esc(num(wb.emptyW))} kg</td></tr>
-    <tr class="tot"><td colspan="3">Gesamtmasse (inkl. Kraftstoff)</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
+    <tr><td colspan="3">Leermasse + Kraftstoff</td><td class="num">${esc(emptyFuel)} kg</td></tr>
+    <tr class="tot"><td colspan="3">Gesamtmasse</td><td class="num ${overW ? "bad" : ""}">${total} / ${mtow} kg</td></tr>
   </tbody>
 </table>
 ${g.comment ? `<div class="cmt"><b>Kommentar:</b> ${esc(g.comment)}</div>` : ""}
 <div class="brief">
-  <div class="bh">Passagier-Briefing (abhaken)</div>
+  <div class="bh">Passagier-Briefing</div>
   <div class="bgrid">${checklist}</div>
 </div>
-<div class="disc">Planungshilfe aus Airflow. Verbindlich sind Flughandbuch (POH/AFM) und W&auml;gebericht des Luftfahrzeugs; Masse und Schwerpunkt pr&uuml;ft der verantwortliche Pilot selbst und entscheidet &uuml;ber Beladung und Durchf&uuml;hrung des Flugs.</div>
 
 <div class="back">
   <h2>Haftungsbeschr&auml;nkungserkl&auml;rung f&uuml;r Schnupperfl&uuml;ge ${ev}</h2>
@@ -404,7 +403,7 @@ function LoginPage({ onLogin }) {
           <div className="rb-brand-mark" style={{ width: 56, height: 56, borderRadius: 15, fontSize: 28 }}>
             <Plane size={28} strokeWidth={2} />
           </div>
-          <h1 style={{ fontFamily: "var(--font-head)", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>{brand.title || "Rundflug-Dispatch"}</h1>
+          <h1 style={{ fontFamily: "var(--font-head)", fontWeight: 700, fontSize: 26, margin: "10px 0 2px", textTransform: "uppercase", letterSpacing: ".05em" }}>{APP_TITLE}</h1>
           {brand.subtitle ? <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>{brand.subtitle}</p> : null}
           <p className="rb-version">Version {APP_VERSION}</p>
           <button type="button" className="rb-disclaimer-link" onClick={() => setShowDisclaimer(true)}><Info size={12} /> Hinweise &amp; Haftung</button>
@@ -654,7 +653,7 @@ function TwoFactorModal({ onClose }) {
         {enabled === false && !setup && (
           <>
             <p className="rb-hint" style={{ margin: 0 }}>Freiwillig, aber empfohlen: Zusätzlich zum Passwort fragt Airflow beim Anmelden nach einem 6-stelligen Code aus einer
-              Authenticator-App (z. B. Google oder Microsoft Authenticator, Aegis, 2FAS). Wer nur das Passwort kennt, kommt nicht mehr hinein.</p>
+              Authenticator-App (z. B. Google oder Microsoft Authenticator, Aegis, 2FAS).</p>
             <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passwort zur Bestätigung" />
             <button className="rb-go" disabled={busy || !pw} onClick={start}><ShieldCheck size={16} /> Einrichten</button>
           </>
@@ -983,7 +982,7 @@ function Board() {
       <header className="rb-header">
         <div className="rb-brand">
           <div className="rb-brand-mark"><Plane size={20} strokeWidth={2} /></div>
-          <div><h1>{cfg.title || "Rundflug-Dispatch"}</h1><p>{cfg.subtitle || ""}</p></div>
+          <div><h1>{APP_TITLE}</h1><p>{cfg.subtitle || ""}</p></div>
         </div>
         {perm.book && (
           <button className="rb-primary" onClick={() => setBooking(true)}><Plus size={18} /> Neue Buchung</button>
@@ -1061,7 +1060,7 @@ function Board() {
 
       {perm.sms && !smsCfg.dryRun && smsStatus && !smsStatus.tokenConfigured && (
         <div className="rb-rejected" role="alert">
-          <AlertTriangle size={15} /> SMS: Echter Versand ist eingestellt, aber LOX24_API_TOKEN ist auf dem Server nicht gesetzt – es werden keine SMS verschickt.
+          <AlertTriangle size={15} /> SMS: Echter Versand ist eingestellt, aber der Zugang zum SMS-Dienst ist auf dem Server nicht hinterlegt – es werden keine SMS verschickt.
         </div>
       )}
 
@@ -2156,9 +2155,9 @@ function SmsDialog({ ac, g, onClose }) {
       <div className="rb-form">
         <div className="rb-empty2" style={{ color: ctx.cfg.dryRun ? AMBER : "var(--txt)" }}>
           <Smartphone size={14} /> {g.phone} · {ac.reg}
-          {ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand über LOX24"}
+          {ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand"}
         </div>
-        {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> LOX24_API_TOKEN fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
+        {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Zugang zum SMS-Dienst fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
         {!g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
         <div className="rb-field">
           <label>Vorlage</label>
@@ -2245,13 +2244,13 @@ function SmsSettings({ cfg, onAction }) {
   const [edit, setEdit] = useState(null); // { kind: "rule"|"template", item }
   const senderOk = isValidSender(sender);
   const setDryRun = (on) => {
-    if (!on && !confirm("Testmodus ausschalten?\n\nDanach verschickt das Board ECHTE, kostenpflichtige SMS über LOX24 – manuell und (falls aktiv) automatisch.")) return;
+    if (!on && !confirm("Testmodus ausschalten?\n\nDanach verschickt das Board ECHTE, kostenpflichtige SMS – manuell und (falls aktiv) automatisch.")) return;
     onAction({ type: "setSms", patch: { dryRun: on } });
   };
   const describe = (r) => (r.type === "shift" ? `Slot um > ${r.minutes} min verschoben` : `${r.minutes} min vor Slot`);
   return (
     <div className="rb-cfg-block">
-      <h4 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}><Smartphone size={15} /> SMS-Benachrichtigung (LOX24)</h4>
+      <h4 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}><Smartphone size={15} /> SMS-Benachrichtigung</h4>
       <div className="rb-sms-flags">
         <label className="rb-kid-check"><input type="checkbox" checked={!!s.auto} onChange={(e) => onAction({ type: "setSms", patch: { auto: e.target.checked } })} /> Auto-SMS nach Regeln</label>
         <label className="rb-kid-check"><input type="checkbox" checked={!!s.dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Testmodus (nichts wird verschickt)</label>
@@ -2368,9 +2367,9 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
   const [eodExported, setEodExported] = useState(false);
-  const [texts, setTexts] = useState({ title: cfg?.title || "", subtitle: cfg?.subtitle || "", eventName: cfg?.eventName || "" });
+  const [texts, setTexts] = useState({ subtitle: cfg?.subtitle || "", eventName: cfg?.eventName || "" });
   const [savedTexts, setSavedTexts] = useState(false);
-  const textsDirty = cfg && (texts.title !== cfg.title || texts.subtitle !== cfg.subtitle || (texts.eventName || "") !== (cfg.eventName || ""));
+  const textsDirty = cfg && (texts.subtitle !== cfg.subtitle || (texts.eventName || "") !== (cfg.eventName || ""));
   const fileRef = useRef(null);
   const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
   const exportStats = () => {
@@ -2467,7 +2466,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         <h4 style={{ margin: "0 0 10px" }}>Anzeige & Texte</h4>
         <div className="rb-split">
           <div className="rb-field"><label>Titel</label>
-            <input value={texts.title} onChange={(e) => { setTexts({ ...texts, title: e.target.value }); setSavedTexts(false); }} placeholder="Rundflug-Dispatch" /></div>
+            <input value={APP_TITLE} disabled readOnly title="Der Name der App ist fest" /></div>
           <div className="rb-field"><label>Untertitel</label>
             <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></div>
         </div>
@@ -2478,23 +2477,13 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         </label>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
           {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
-          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ title: texts.title.trim(), subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
+          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
             <Check size={15} /> Texte speichern
           </button>
         </div>
       </div>}
-      {perm.sms && <SmsSettings cfg={cfg} onAction={onSmsAction} />}
       <div className="rb-cfg-block">
-        <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
-        <div className="rb-io-row">
-          <button className="rb-secondary" onClick={exportFleet}><Download size={15} /> Flotte exportieren</button>
-          {isAdmin && <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>}
-          <button className="rb-secondary" onClick={exportStats}><FileText size={15} /> Statistik (CSV)</button>
-          <button className="rb-secondary" onClick={exportDetailStats}><FileText size={15} /> Detailstatistik (CSV)</button>
-          {isAdmin && <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />}
-        </div>
-        <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
-      </div>
+      <h4 style={{ margin: "0 0 10px" }}>Flotte</h4>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
       <div className="rb-fleet-list">
         {fleet.map((a) => {
@@ -2514,6 +2503,19 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           );
         })}
       </div>
+      </div>
+      <div className="rb-cfg-block">
+        <h4 style={{ margin: "0 0 10px" }}>Sichern & Übertragen</h4>
+        <div className="rb-io-row">
+          <button className="rb-secondary" onClick={exportFleet}><Download size={15} /> Flotte exportieren</button>
+          {isAdmin && <button className="rb-secondary" onClick={() => fileRef.current && fileRef.current.click()}><Upload size={15} /> Flotte importieren</button>}
+          <button className="rb-secondary" onClick={exportStats}><FileText size={15} /> Statistik (CSV)</button>
+          <button className="rb-secondary" onClick={exportDetailStats}><FileText size={15} /> Detailstatistik (CSV)</button>
+          {isAdmin && <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />}
+        </div>
+        <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
+      </div>
+      {perm.sms && <SmsSettings cfg={cfg} onAction={onSmsAction} />}
       <div className="rb-modal-foot">
         {isAdmin && <button className="rb-secondary" onClick={() => { setEodExported(false); setConfirmEod(true); }}><FileText size={15} /> Tagesabschluss</button>}
         {isAdmin && <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>}

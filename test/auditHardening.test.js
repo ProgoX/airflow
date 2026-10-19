@@ -48,10 +48,14 @@ describe("checkAction: Anzeige-Texte", () => {
   test("Texte und Autodruck mit richtigem Typ", () => {
     assert.equal(checkAction({ type: "setConfig", patch: { title: "Airflow", subtitle: "", autoPrint: false } }).ok, true);
   });
-  test("Objekt als Titel, Text als Autodruck, überlanger Text: abgelehnt", () => {
-    assert.equal(checkAction({ type: "setConfig", patch: { title: { x: 1 } } }).ok, false);
+  test("Objekt als Untertitel, Text als Autodruck, überlanger Text: abgelehnt", () => {
+    assert.equal(checkAction({ type: "setConfig", patch: { subtitle: { x: 1 } } }).ok, false);
     assert.equal(checkAction({ type: "setConfig", patch: { autoPrint: "ja" } }).ok, false);
     assert.equal(checkAction({ type: "setConfig", patch: { subtitle: "x".repeat(500) } }).ok, false);
+  });
+  test("der Titel ist fest: setConfig ignoriert ihn", () => {
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { title: "Anders" } });
+    assert.equal(c.title, "Airflow");
   });
   test("applyConfig ignoriert falsche Typen auch ohne Vorprüfung", () => {
     const c = applyConfig(DEFAULT_CONFIG, { type: "setConfig", patch: { title: { x: 1 }, subtitle: "Neu" } });
