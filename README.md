@@ -211,6 +211,11 @@ Umgesetzt:
   **fremdes** Konto kommt ohne aus und verwirft dabei dessen Sitzungen
 * Abgelehnte Aktionen werden dem Client gemeldet und der Stand nachgezogen,
   statt sie stumm zu verwerfen (`action_denied` im Audit-Log)
+* WebSocket-Komprimierung (permessage-deflate): der Board-Stand geht nach
+  jeder Aktion komplett an jedes Tablet; komprimiert spart das bei vielen
+  Buchungen etwa 80 % der Daten (Lasttest: 1000 Buchungen, 16 Tablets →
+  ca. 100 statt 590 MB pro Tablet und Tag). Ohne Unterstützung im Browser
+  oder Proxy läuft es unkomprimiert weiter
 * Der Board-Stand geht nur an angemeldete WebSocket-Verbindungen mit
   **gültiger Sitzung**: nach Logout, Admin-Passwort-Reset, Löschen des Kontos
   oder Ablauf (12 h) schließt der Server offene Verbindungen. Konten, die ihr

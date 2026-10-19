@@ -845,8 +845,19 @@ const server = http.createServer(app);
 /*  WebSocket: Live-Sync mit Token-Auth                               */
 /* ================================================================== */
 /* maxPayload: ohne Begrenzung nimmt ws bis zu 100 MiB je Nachricht an -
-   auch von einem Socket, der sich noch gar nicht angemeldet hat. */
-const wss = new WebSocketServer({ server, maxPayload: 512 * 1024 });
+   auch von einem Socket, der sich noch gar nicht angemeldet hat.
+   perMessageDeflate: Nach jeder Aktion geht der komplette Stand an jedes
+   Tablet; mit vielen Buchungen sind das einige hundert KB pro Update.
+   Komprimiert (Faktor ~9 bis deutlich mehr, weil aufeinanderfolgende
+   Stände sich ähneln) spart das am Stand mobile Daten und Akku. Kleine
+   Nachrichten (< 1 KB) bleiben unkomprimiert. Kann ein Browser oder Proxy
+   die Erweiterung nicht, handeln beide Seiten sie einfach nicht aus und es
+   läuft unkomprimiert weiter wie bisher. */
+const wss = new WebSocketServer({
+  server,
+  maxPayload: 512 * 1024,
+  perMessageDeflate: { threshold: 1024, serverNoContextTakeover: true, zlibDeflateOptions: { level: 1, memLevel: 7 } },
+});
 
 /* Einen Socket auf den autoritativen Stand setzen. Die Rolle kommt frisch
    aus der Benutzerdatei, nicht aus dem beim Verbinden gemerkten Wert -
