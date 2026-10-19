@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
@@ -177,6 +177,7 @@ const REJECT_TEXT = {
   duplicateTicket: "Eine Ticketnummer ist bereits vergeben. Die Buchung wurde nicht gespeichert.",
   blocked: "Der Flieger ist gerade gesperrt (z. B. Tanken) – erst nach der Sperre wieder möglich.",
   invalid: "Die Aktion enthielt ungültige Daten und wurde nicht gespeichert. Der Stand wurde vom Server neu geladen.",
+  preview: "In der Vorschau sind Aktionen gesperrt – erst „Vorschau beenden“, dann als Admin ausführen.",
 };
 
 /* Farbkodierung der Flieger: Gäste und Groundcrew finden den Flieger über
@@ -766,6 +767,11 @@ function Board() {
   useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [rejected, setRejected] = useState(null);
+  // Admin-Vorschau: das Board so zeigen, wie eine andere Rolle es sieht.
+  // Nur Darstellung – der Server behandelt das Konto weiter als Admin, deshalb
+  // sind Aktionen in der Vorschau gesperrt (sonst liefen sie mit Admin-Rechten).
+  const [viewAs, setViewAs] = useState(null);
+  const previewRef = useRef(false);
   // SMS: Protokoll und Server-Status kommen mit jeder state-Nachricht.
   const [smsLog, setSmsLog] = useState({});
   const [smsStatus, setSmsStatus] = useState(null);
@@ -800,9 +806,15 @@ function Board() {
 
   // Was diese Rolle darf, steht in der Rechte-Tabelle (config.rights, vom
   // Admin im Betrieb änderbar). Der Server prüft dieselbe Tabelle.
+  const isRealAdmin = role === "admin";
+  const preview = isRealAdmin && viewAs ? viewAs : null;
+  previewRef.current = !!preview;
+  const uiRole = preview || role;
   const perm = {};
-  for (const { key } of CAPABILITIES) perm[key] = canDo(cfg, role, key);
-  const canSettings = role === "admin" || perm.texts || perm.sms;
+  for (const { key } of CAPABILITIES) perm[key] = canDo(cfg, uiRole, key);
+  const canSettings = uiRole === "admin" || perm.texts || perm.sms;
+  // Viewer bekommt vom Server einen bereinigten Stand – die Vorschau bereinigt selbst.
+  const fleetView = preview === "viewer" ? redactFleetForViewer(fleet) : fleet;
 
   // Auth: check sessionStorage on first load
   useEffect(() => {
@@ -875,6 +887,7 @@ function Board() {
   useEffect(() => { const i = setInterval(() => setTick((t) => t + 1), 1000); return () => clearInterval(i); }, []);
 
   const dispatch = useCallback((action) => {
+    if (previewRef.current) { setRejected(REJECT_TEXT.preview); return; }
     if (isConfigAction(action.type)) setCfg((c) => applyConfig(c, action));
     else setFleet((f) => (Array.isArray(f) ? applyAction(f, action) : f));
     const ws = wsRef.current;
@@ -886,7 +899,8 @@ function Board() {
   const startNow = (id, g) => dispatch({ type: "startNow", acId: id, group: g, ts: Date.now() });
   const addBacklog = (id, g) => dispatch({ type: "addBacklog", acId: id, group: g });
   const pullToBriefing = (id, gId) => dispatch({ type: "pullToBriefing", acId: id, groupId: gId, ts: Date.now() });
-  const printForBriefing = (ac, group) => { if (ac && group) printLoadSheet(ac, group, cfg); };
+  // Kein Auto-Druck in der Admin-Vorschau: die zugehörige Aktion ist dort gesperrt.
+  const printForBriefing = (ac, group) => { if (!previewRef.current && ac && group) printLoadSheet(ac, group, cfg); };
   const pullToBriefingPrint = (id, gId) => {
     const ac = fleet.find((a) => a.id === id);
     const grp = ac ? (gId ? ac.backlog.find((x) => x.id === gId) : ac.backlog[0]) : null;
@@ -958,8 +972,8 @@ function Board() {
   const count = (s) => fleet.filter((a) => a.status === s && !(s === "frei" && isBlockedNow(a, Date.now()))).length;
   const blGroups = fleet.reduce((n, a) => n + a.backlog.length, 0);
   const blGuests = fleet.reduce((n, a) => n + a.backlog.reduce((m, g) => m + g.guests, 0), 0);
-  const detail = detailId ? fleet.find((a) => a.id === detailId) : null;
-  const roleMeta = ROLE_META[role] || ROLE_META.viewer;
+  const detail = detailId ? fleetView.find((a) => a.id === detailId) : null;
+  const roleMeta = ROLE_META[uiRole] || ROLE_META.viewer;
   const totFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
   const overdueCount = fleet.filter((a) => overdueMin(a) != null).length;
   const totGuests = fleet.reduce((n, a) => n + (a.guestsFlown || 0), 0);
@@ -968,7 +982,7 @@ function Board() {
   const slotSizes = Array.from({ length: Math.min(Math.max(0, ...fleet.map(capOf)), 6) }, (_, i) => i + 1);
 
   const smsCfg = smsConfig(cfg);
-  const smsCtx = { log: smsLog, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
+  const smsCtx = { log: preview === "viewer" ? {} : smsLog, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
   const smsTarget = smsFor ? (() => { const a0 = fleet.find((x) => x.id === smsFor.acId); const g0 = a0 && (a0.active && a0.active.id === smsFor.groupId ? a0.active : (a0.backlog || []).find((x) => x.id === smsFor.groupId)); return g0 ? { ac: a0, g: g0 } : null; })() : null;
 
   return (
@@ -1023,10 +1037,10 @@ function Board() {
           </div>
           <LiveClock />
           <span className="rb-conn-wrap">
-            <span className="rb-conn" title={connected ? (role === "admin" ? "Verbunden – Liste der angemeldeten Nutzer (hover)" : "Mit Server verbunden") : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
+            <span className="rb-conn" title={connected ? (uiRole === "admin" ? "Verbunden – Liste der angemeldeten Nutzer (hover)" : "Mit Server verbunden") : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
               {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
             </span>
-            {role === "admin" && (
+            {uiRole === "admin" && (
               <div className="rb-presence-pop">
                 <div className="rb-presence-h">Verbunden ({presence.length})</div>
                 {presence.length === 0 && <div className="rb-presence-row" style={{ color: "var(--txt2)" }}>–</div>}
@@ -1036,13 +1050,20 @@ function Board() {
               </div>
             )}
           </span>
+          {isRealAdmin && (
+            <select className="rb-viewas" value={viewAs || ""} onChange={(e) => { setViewAs(e.target.value || null); setDetailId(null); setBooking(false); setRejected(null); }}
+              title="Board aus der Sicht einer Rolle ansehen (nur Vorschau)">
+              <option value="">Ansicht: Admin</option>
+              {RIGHT_ROLES.map((r) => <option key={r} value={r}>Ansicht als {ROLE_META[r].label}</option>)}
+            </select>
+          )}
           <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
-            <roleMeta.Icon size={13} />{username}
+            <roleMeta.Icon size={13} />{username}{preview && <em className="rb-role-chip-as"> · als {roleMeta.label}</em>}
           </span>
           {canSettings && (
             <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
           )}
-          {role === "admin" && (
+          {uiRole === "admin" && (
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
           <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
@@ -1052,6 +1073,12 @@ function Board() {
         </div>
       </header>
 
+      {preview && (
+        <div className="rb-preview-band" role="status">
+          <Eye size={15} /> Vorschau: So sieht die Rolle <b>{roleMeta.label}</b> das Board. Aktionen sind gesperrt.
+          <button className="rb-mini" onClick={() => { setViewAs(null); setRejected(null); }}>Vorschau beenden</button>
+        </div>
+      )}
       {rejected && (
         <div className="rb-rejected" role="status">
           <AlertTriangle size={15} /> {rejected}
@@ -1067,8 +1094,8 @@ function Board() {
 
       {view === "board" ? (
         <main className="rb-grid">
-          {fleet.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={role} perm={perm} backlogWarn={backlogWarnOf(cfg)}
+          {fleetView.map((ac) => (
+            <Strip key={ac.id} ac={ac} role={uiRole} perm={perm} backlogWarn={backlogWarnOf(cfg)}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
                 if (isBlockedNow(ac, Date.now())) return;
@@ -1081,7 +1108,7 @@ function Board() {
           ))}
         </main>
       ) : (
-        <BookingsView fleet={fleet} backlogWarn={backlogWarnOf(cfg)} canReorder={perm.move} onReorder={reorderBacklog} onOpen={(id) => setDetailId(id)} />
+        <BookingsView fleet={fleetView} backlogWarn={backlogWarnOf(cfg)} canReorder={perm.move} onReorder={reorderBacklog} onOpen={(id) => setDetailId(id)} />
       )}
 
       {booking && (
@@ -1090,14 +1117,14 @@ function Board() {
             startNow(id, g);
             // Die Kasse druckt nicht: den Beladeplan holt die Groundcrew selbst (Detail → „Beladeplan“).
             const ac = fleet.find((a) => a.id === id);
-            if (role !== "kasse" && perm.print && cfg.autoPrint !== false) printForBriefing(ac, g);
+            if (uiRole !== "kasse" && perm.print && cfg.autoPrint !== false) printForBriefing(ac, g);
             setBooking(false);
           }}
           onBacklog={(id, g) => { addBacklog(id, g); setBooking(false); }}
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} fleet={fleet} role={role} perm={perm}
+        <DetailModal ac={detail} fleet={fleetView} role={uiRole} perm={perm}
           onClose={() => setDetailId(null)}
           onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
@@ -1107,7 +1134,7 @@ function Board() {
           onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
       {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={role === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={uiRole === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} cfg={cfg} onSetRights={(rights) => dispatch({ type: "setRights", rights })} onClose={() => setShowUsers(false)}
@@ -2988,6 +3015,10 @@ const CSS = `
 .rb-presence-row{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:3px 0;white-space:nowrap;}
 .rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);}
 .rb-conn-lbl{letter-spacing:.02em;}
+.rb-viewas{width:auto;padding:7px 10px;font-size:12.5px;border-radius:9px;}
+.rb-role-chip-as{font-style:normal;font-weight:600;opacity:.85;}
+.rb-preview-band{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 16px 0;padding:9px 14px;border-radius:11px;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.45);color:var(--txt);font-size:13.5px;}
+.rb-preview-band .rb-mini{margin-left:auto;}
 .rb-role-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);}
 @media (max-width:760px){ .rb-conn-lbl{display:none;} .rb-role-chip{display:none;} }
 .rb-icon-btn{background:var(--raised);border:1px solid var(--line);color:var(--txt2);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;cursor:pointer;transition:.15s;}
