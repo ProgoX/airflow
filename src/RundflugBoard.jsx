@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig } from "./boardLogic.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
+import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 
 /* ================================================================== *
@@ -769,6 +770,9 @@ function Board() {
   // SMS: Protokoll und Server-Status kommen mit jeder state-Nachricht.
   const [smsLog, setSmsLog] = useState({});
   const [smsStatus, setSmsStatus] = useState(null);
+  const [messages, setMessages] = useState({ inbox: [], sent: [] });
+  const [showMessages, setShowMessages] = useState(false);
+  const [ackBusy, setAckBusy] = useState(false);
   const [smsFor, setSmsFor] = useState(null); // { acId, groupId }
   // Hinweis nach ein paar Sekunden von selbst ausblenden - er darf die
   // Bedienung am Stand nicht blockieren.
@@ -852,6 +856,7 @@ function Board() {
             if (m.config) setCfg(m.config);
             if (m.smsLog) setSmsLog(m.smsLog);
             if (m.smsStatus) setSmsStatus(m.smsStatus);
+            if (m.messages) setMessages(m.messages);
             if (m.role) {
               setRole(m.role); setUsername(m.username); setUserId(m.userId);
               // Auch merken: sonst rendert das Board nach einem Neuladen kurz
@@ -1039,6 +1044,9 @@ function Board() {
           <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
             <roleMeta.Icon size={13} />{username}
           </span>
+          {perm.message && (
+            <button className="rb-icon-btn" title="Nachricht an Helfer" onClick={() => setShowMessages(true)}><Megaphone size={19} /></button>
+          )}
           {canSettings && (
             <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
           )}
@@ -1109,6 +1117,27 @@ function Board() {
       {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
       {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={role === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
+      {showMessages && <MessagesModal sent={messages.sent || []} onClose={() => setShowMessages(false)} />}
+      {(messages.inbox || []).length > 0 && (() => {
+        const msg = messages.inbox[0];
+        const ack = async () => {
+          setAckBusy(true);
+          try { await apiFetch(`/api/messages/${msg.id}/ack`, { method: "POST", body: {} }); } catch (_) {}
+          // Sofort ausblenden; der Server bestätigt mit dem nächsten Stand.
+          setMessages((x) => ({ ...x, inbox: (x.inbox || []).filter((i) => i.id !== msg.id) }));
+          setAckBusy(false);
+        };
+        return (
+          <div className="rb-push-overlay" role="alertdialog" aria-modal="true" aria-labelledby="rb-push-h">
+            <div className="rb-push-card">
+              <div className="rb-push-head"><Megaphone size={20} /> <span id="rb-push-h">Nachricht von {msg.from}</span><em>{fmtHM(msg.ts)}</em></div>
+              <p className="rb-push-text">{msg.text}</p>
+              {messages.inbox.length > 1 && <p className="rb-hint" style={{ margin: 0 }}>Noch {messages.inbox.length - 1} weitere Nachricht{messages.inbox.length > 2 ? "en" : ""}.</p>}
+              <button className="rb-go" disabled={ackBusy} onClick={ack} autoFocus><Check size={16} /> Gelesen – quittieren</button>
+            </div>
+          </div>
+        );
+      })()}
       {showUsers && (
         <UserManagementModal currentUserId={userId} cfg={cfg} onSetRights={(rights) => dispatch({ type: "setRights", rights })} onClose={() => setShowUsers(false)}
           onChangePassword={(uid, un) => { setShowUsers(false); setChangePwFor({ userId: uid, username: un }); }} />
@@ -2340,6 +2369,62 @@ function SmsSettings({ cfg, onAction }) {
   );
 }
 
+/* Nachricht an Helfer schicken und sehen, wer sie quittiert hat. */
+function MessagesModal({ sent, onClose }) {
+  const [text, setText] = useState("");
+  const [roles, setRoles] = useState(MESSAGE_ROLES);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const all = roles.length === MESSAGE_ROLES.length;
+  const toggle = (r) => setRoles((cur) => (cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r]));
+  const send = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await apiFetch("/api/messages", { method: "POST", body: { text, roles } });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) setMsg({ ok: false, text: d.error || "Fehler" });
+      else { setMsg({ ok: true, text: "Gesendet." }); setText(""); }
+    } catch (_) { setMsg({ ok: false, text: "Server nicht erreichbar" }); }
+    setBusy(false);
+  };
+  const roleList = (rs) => (rs.length === MESSAGE_ROLES.length ? "alle" : rs.map((r) => (ROLE_META[r] || {}).label || r).join(", "));
+  return (
+    <Modal onClose={onClose} title="Nachricht an Helfer" accent="#22D3EE">
+      <div className="rb-form">
+        <div className="rb-field"><label>Nachricht (max. {MSG_TEXT_MAX} Zeichen)</label>
+          <textarea rows={3} maxLength={MSG_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} placeholder="z. B. Wetter: 15 Minuten Pause, alle Flieger am Boden lassen." />
+        </div>
+        <div className="rb-field"><label>An</label>
+          <div className="rb-reason-chips">
+            <button className={"rb-chip" + (all ? " on" : "")} onClick={() => setRoles(all ? [] : MESSAGE_ROLES)}>Alle</button>
+            {MESSAGE_ROLES.map((r) => (
+              <button key={r} className={"rb-chip" + (roles.includes(r) ? " on" : "")} onClick={() => toggle(r)}>{(ROLE_META[r] || {}).label || r}</button>
+            ))}
+          </div>
+        </div>
+        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: "#2DD46A" } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
+        <button className="rb-go" disabled={busy || !text.trim() || !roles.length} onClick={send}><Send size={16} /> Senden</button>
+
+        <h4 style={{ margin: "14px 0 0" }}>Gesendet (letzte 24 Stunden)</h4>
+        {sent.length === 0 && <div className="rb-empty2">Noch keine Nachrichten.</div>}
+        {sent.map((m) => (
+          <div key={m.id} className="rb-msg-row">
+            <div className="rb-msg-top"><b>{fmtHM(m.ts)}</b> · {m.from} → {roleList(m.roles)}
+              <span className="rb-msg-count" style={{ color: m.open.length ? AMBER : STATUS.frei.color }}>{m.acked.length}/{m.acked.length + m.open.length} quittiert</span>
+            </div>
+            <p className="rb-msg-text">{m.text}</p>
+            <div className="rb-msg-who">
+              {m.acked.map((u) => <span key={"a" + u.username} className="rb-msg-ok" title={`quittiert ${fmtHM(u.ts)}`}><Check size={11} /> {u.username}</span>)}
+              {m.open.map((u) => <span key={"o" + u.username} className="rb-msg-open" title="noch nicht quittiert">{u.username}</span>)}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="rb-modal-foot"><button className="rb-secondary" onClick={onClose}>Schließen</button></div>
+    </Modal>
+  );
+}
+
 /* Buchungen: eine waagerechte Lane pro Flieger, die Gruppen in zeitlicher
    Reihenfolge – links die laufende (Briefing/Geboarded/in der Luft), danach
    die wartenden mit ihrer voraussichtlichen Slot-Zeit (wie auf der Kachel). */
@@ -3011,6 +3096,21 @@ const CSS = `
 .rb-empty{color:var(--txt3);font-size:13px;font-style:italic;padding-top:5px;}
 .rb-air{display:flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:13px;color:var(--txt);margin-top:5px;}
 .rb-strip-foot{display:flex;align-items:center;gap:10px;margin-top:auto;flex-wrap:wrap;}
+.rb-root textarea{resize:vertical;line-height:1.4;}
+.rb-push-overlay{position:fixed;inset:0;z-index:1000;background:rgba(5,10,15,.72);display:flex;align-items:center;justify-content:center;padding:16px;}
+.rb-push-card{width:min(520px,100%);background:var(--panel);color:var(--txt);border:2px solid #22D3EE;border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);}
+.rb-push-head{display:flex;align-items:center;gap:9px;font-family:var(--font-head);font-size:17px;font-weight:700;color:#22D3EE;}
+.rb-push-head em{margin-left:auto;font-style:normal;font-family:var(--font-mono);font-size:13px;color:var(--txt2);}
+.rb-push-text{font-size:19px;line-height:1.45;margin:0;white-space:pre-wrap;word-break:break-word;}
+.rb-msg-row{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;}
+.rb-msg-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
+.rb-msg-top b{color:var(--txt);font-family:var(--font-mono);}
+.rb-msg-count{margin-left:auto;font-family:var(--font-mono);font-weight:700;font-size:12px;}
+.rb-msg-text{margin:0;font-size:14px;white-space:pre-wrap;word-break:break-word;}
+.rb-msg-who{display:flex;gap:6px;flex-wrap:wrap;}
+.rb-msg-ok,.rb-msg-open{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;border:1px solid;}
+.rb-msg-ok{color:#2DD46A;border-color:rgba(45,212,106,.45);}
+.rb-msg-open{color:var(--txt2);border-color:var(--line);}
 .rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
 .rb-backlog-info{display:inline-flex;align-items:center;color:#F5B544;margin-left:4px;vertical-align:middle;cursor:help;}
 .rb-ac-backlog-info{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#F5B544;}
@@ -3051,8 +3151,8 @@ const CSS = `
 .rb-form{display:flex;flex-direction:column;gap:15px;}
 .rb-field{display:flex;flex-direction:column;gap:7px;}
 .rb-field>label{font-size:12px;font-weight:600;color:var(--txt2);letter-spacing:.03em;text-transform:uppercase;}
-.rb-root input,.rb-root select{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;outline:none;transition:.15s;width:100%;}
-.rb-root input:focus,.rb-root select:focus{border-color:#22D3EE;box-shadow:0 0 0 3px rgba(34,211,238,.15);}
+.rb-root input,.rb-root select,.rb-root textarea{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;outline:none;transition:.15s;width:100%;}
+.rb-root input:focus,.rb-root select:focus,.rb-root textarea:focus{border-color:#22D3EE;box-shadow:0 0 0 3px rgba(34,211,238,.15);}
 .rb-hint{font-size:11.5px;color:var(--txt3);line-height:1.5;margin:2px 0 0;}
 .rb-seg{display:flex;gap:8px;}
 .rb-seg.small button{padding:9px;font-size:13px;}

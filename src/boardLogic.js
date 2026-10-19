@@ -60,6 +60,7 @@ export const CAPABILITIES = [
   { key: "smsSend",  label: "SMS an Gäste senden",         hint: "Manuelle SMS an einer Buchung" },
   { key: "sms",      label: "SMS-Einstellungen",           hint: "Auto-SMS, Testmodus, Regeln, Vorlagen" },
   { key: "texts",    label: "Anzeige-Texte & Druck",       hint: "Titel, Untertitel, Veranstaltung, automatischer Druck" },
+  { key: "message",  label: "Nachrichten an Helfer",       hint: "Push-Nachricht an alle oder bestimmte Rollen, mit Quittung" },
 ];
 export const DEFAULT_RIGHTS = {
   book:     ["dispatch", "kasse"],
@@ -73,6 +74,7 @@ export const DEFAULT_RIGHTS = {
   smsSend:  ["dispatch", "kasse"],
   sms:      ["dispatch"],
   texts:    ["dispatch"],
+  message:  ["dispatch"],
 };
 /* Welche Board-Aktion gehört zu welchem Recht. Was hier fehlt, darf nur
    der Admin (siehe ADMIN_ONLY_ACTIONS) – unbekannte Aktionen niemand. */

@@ -1,0 +1,67 @@
+/* ================================================================== *
+ *  messageLogic.js  ·  Push-Nachrichten an Helfer (pure, geteilt)
+ *  Dispatch/Admin schickt eine Nachricht an alle oder an bestimmte
+ *  Rollen. Sie erscheint bei den Empfängern als Overlay und muss
+ *  quittiert werden; der Absender sieht, wer quittiert hat.
+ *  Reines Modul ohne Server-Abhängigkeiten – damit von node --test prüfbar.
+ * ================================================================== */
+
+export const MESSAGE_ROLES = ["admin", "dispatch", "groundcrew", "spotter", "kasse", "viewer"];
+export const MSG_TEXT_MAX = 500;
+export const MSG_KEEP_MS = 24 * 60 * 60 * 1000;   // nach einem Tag fällt eine Nachricht weg
+export const MSG_MAX = 100;                        // höchstens so viele werden aufbewahrt
+
+/* Eingabe prüfen -> { text, roles } oder { error }. roles "all" = alle Rollen. */
+export function normalizeMessageInput(body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (typeof b.text !== "string" || !b.text.trim()) return { error: "Text fehlt" };
+  const text = b.text.trim();
+  if (text.length > MSG_TEXT_MAX) return { error: `Text zu lang (max. ${MSG_TEXT_MAX} Zeichen)` };
+  let roles;
+  if (b.roles === "all") roles = [...MESSAGE_ROLES];
+  else if (Array.isArray(b.roles)) roles = MESSAGE_ROLES.filter((r) => b.roles.includes(r));
+  else return { error: "Empfänger fehlen" };
+  if (!roles.length) return { error: "Mindestens eine Rolle auswählen" };
+  return { text, roles };
+}
+
+/* Alte Nachrichten verwerfen (Alter und Anzahl). */
+export const pruneMessages = (messages, now) =>
+  (Array.isArray(messages) ? messages : []).filter((m) => m && now - m.ts < MSG_KEEP_MS).slice(0, MSG_MAX);
+
+/* Wer soll eine Nachricht bekommen? Alle anmeldbaren Konten der Zielrollen,
+   außer dem Absender selbst. users: [{ id, username, role }] */
+export const messageRecipients = (msg, users) =>
+  (users || []).filter((u) => u && msg.roles.includes(u.role) && u.id !== msg.fromId);
+
+/* Was ein Konto sieht:
+   inbox – an seine Rolle gerichtet, noch nicht von ihm quittiert (Overlay)
+   sent  – nur für Konten mit dem Recht „message“: alle Nachrichten mit
+           Quittungsstand (wer hat, wer noch nicht). */
+export function messagesFor(messages, user, canManage, users, now) {
+  const list = pruneMessages(messages, now);
+  const inbox = list
+    .filter((m) => m.roles.includes(user.role) && m.fromId !== user.id && !(m.acks && m.acks[user.id]))
+    .map((m) => ({ id: m.id, ts: m.ts, from: m.from, text: m.text }))
+    .reverse(); // älteste zuerst quittieren
+  const sent = canManage ? list.map((m) => {
+    const acks = m.acks || {};
+    const rec = messageRecipients(m, users);
+    return {
+      id: m.id, ts: m.ts, from: m.from, text: m.text, roles: m.roles,
+      acked: rec.filter((u) => acks[u.id]).map((u) => ({ username: u.username, role: u.role, ts: acks[u.id].ts })),
+      open: rec.filter((u) => !acks[u.id]).map((u) => ({ username: u.username, role: u.role })),
+    };
+  }) : [];
+  return { inbox, sent };
+}
+
+/* Quittung eintragen (pure) -> neue Nachrichtenliste. Nur Empfänger dürfen
+   quittieren; eine zweite Quittung ändert nichts. */
+export function ackMessage(messages, id, user, now) {
+  return (messages || []).map((m) => {
+    if (!m || m.id !== id || !m.roles.includes(user.role) || m.fromId === user.id) return m;
+    if (m.acks && m.acks[user.id]) return m;
+    return { ...m, acks: { ...(m.acks || {}), [user.id]: { ts: now } } };
+  });
+}
