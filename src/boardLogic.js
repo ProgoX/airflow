@@ -82,7 +82,7 @@ export const ACTION_CAP = {
   board: "board",
   takeoff: "fly", land: "fly",
   toggleAus: "aus",
-  moveGroup: "move", setSeating: "move",
+  moveGroup: "move", setSeating: "move", reorderBacklog: "move",
   addBlock: "blocks", removeBlock: "blocks",
   setConfig: "texts",
   setSms: "sms", saveSmsRule: "sms", removeSmsRule: "sms", saveSmsTemplate: "sms", removeSmsTemplate: "sms",
@@ -113,6 +113,7 @@ export const DEFAULT_CONFIG = {
   title: APP_TITLE,
   subtitle: "Open Airport Freiburg",
   eventName: "",
+  backlogWarn: 3,   // Info-Symbol, sobald so viele Gruppen an einem Flieger warten
   autoPrint: true,
   sms: DEFAULT_SMS,
   rights: DEFAULT_RIGHTS,
@@ -121,9 +122,13 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 // "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
-export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint"];
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn"];
 export const CONFIG_TEXT_MAX = 120;
-export const configValueOk = (k, v) => (k === "autoPrint" ? typeof v === "boolean" : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
+export const configValueOk = (k, v) => (k === "autoPrint" ? typeof v === "boolean"
+  : k === "backlogWarn" ? Number.isInteger(v) && v >= 1 && v <= 50
+  : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
+/* Ab wie vielen wartenden Gruppen ein Flieger als „voll“ markiert wird. */
+export const backlogWarnOf = (config) => (config && Number.isInteger(config.backlogWarn) && config.backlogWarn >= 1 ? config.backlogWarn : DEFAULT_CONFIG.backlogWarn);
 
 /* SMS-Konfiguration immer vollständig – eine ältere board.json oder ein
    Teil-Patch darf keine fehlenden Listen hinterlassen. */
@@ -476,6 +481,8 @@ export function checkAction(a) {
     }
     case "addBlock":
       return blockOk(a.block) ? { ok: true, action: a } : bad("block");
+    case "reorderBacklog":
+      return typeof a.groupId === "string" && Number.isInteger(a.toIndex) && a.toIndex >= 0 ? { ok: true, action: a } : bad("toIndex");
     case "setConfig": {
       if (!isObj(a.patch)) return bad("patch");
       for (const k of TEXT_CONFIG_KEYS) if (k in a.patch && !configValueOk(k, a.patch[k])) return bad(k);
@@ -554,6 +561,21 @@ export function applyAction(fleet, a) {
       return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
     case "removeBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
+    case "reorderBacklog":
+      // Reihenfolge der Warteliste ändern: Gruppe groupId an Position toIndex.
+      // Über die id statt über die alte Position – so trifft die Aktion auch dann
+      // die richtige Gruppe, wenn ein anderes Tablet die Liste inzwischen geändert hat.
+      return map(a.acId, (ac) => {
+        const bl = ac.backlog || [];
+        const from = bl.findIndex((x) => x && x.id === a.groupId);
+        if (from < 0) return ac;
+        const to = Math.max(0, Math.min(bl.length - 1, Number(a.toIndex) || 0));
+        if (to === from) return ac;
+        const next = bl.slice();
+        const [g] = next.splice(from, 1);
+        next.splice(to, 0, g);
+        return { ...ac, backlog: next };
+      });
     case "toggleAus":
       return map(a.acId, (ac) => (ac.status === "aus" ? { ...ac, status: "frei" } : ac.active ? ac : { ...ac, status: "aus" }));
     case "addBlock":

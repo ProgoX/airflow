@@ -58,6 +58,14 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 * **Buchungs-Tab mit Lanes:** pro Flieger eine waagerechte Spur, die Gruppen
   in zeitlicher Reihenfolge – laufende Gruppe zuerst, danach die wartenden mit
   Platz-Nummer und voraussichtlicher Zeit; Antippen öffnet die Detail-Ansicht.
+* **Warteliste umsortieren** (Recht „Gruppen & Sitze umsetzen“, Standard
+  Dispatch): im Buchungs-Tab per Ziehen oder Pfeil links/rechts, in der
+  Detail-Ansicht per Ziehen oder Pfeil hoch/runter. Der Server sortiert über die
+  Gruppen-id (Aktion `reorderBacklog`), die Slot-Zeiten rechnen sich neu.
+* **Info-Symbol bei voller Warteliste:** ab einer einstellbaren Zahl wartender
+  Gruppen (Einstellungen → Anzeige & Texte, Standard 3) zeigen Kachel und
+  Buchungs-Tab ein Info-Symbol; bei der Buchung erscheint ein Hinweis mit der
+  voraussichtlichen Zeit.
 * **Nächster freier Slot** pro Flieger aus Umlaufzeit (Standard 40 min) +
   Backlog. **Sperrzeiten** pro Flieger (z. B. Tankstopp) mit Schnell-Buttons
   (+5 / +15 / +30 min oder eigene Minuten ab jetzt) und Grund (frei oder per
