@@ -55,6 +55,9 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 * **Flugablauf** Briefing → Geboarded → Start → Landung. „Geboarded“ (Gäste
   sitzen im Flieger) setzt die Groundcrew; erst danach erscheint „Gestartet“. Mit **Überfälligkeits-Warnung**
   (Flug länger als Umlaufzeit + 5 min).
+* **Buchungs-Tab mit Lanes:** pro Flieger eine waagerechte Spur, die Gruppen
+  in zeitlicher Reihenfolge – laufende Gruppe zuerst, danach die wartenden mit
+  Platz-Nummer und voraussichtlicher Zeit; Antippen öffnet die Detail-Ansicht.
 * **Nächster freier Slot** pro Flieger aus Umlaufzeit (Standard 40 min) +
   Backlog. **Sperrzeiten** pro Flieger (z. B. Tankstopp) mit Schnell-Buttons
   (+5 / +15 / +30 min oder eigene Minuten ab jetzt) und Grund (frei oder per

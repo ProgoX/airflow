@@ -2313,20 +2313,32 @@ function SmsSettings({ cfg, onAction }) {
   );
 }
 
+/* Buchungen: eine waagerechte Lane pro Flieger, die Gruppen in zeitlicher
+   Reihenfolge – links die laufende (Briefing/Geboarded/in der Luft), danach
+   die wartenden mit ihrer voraussichtlichen Slot-Zeit (wie auf der Kachel). */
 function BookingsView({ fleet, onOpen }) {
-  const rank = { luft: 0, boarded: 1, briefing: 2, backlog: 3 };
-  const bookings = [];
-  fleet.forEach((ac) => {
-    if (ac.active) bookings.push({ ac, g: ac.active, kind: ac.status === "luft" ? "luft" : ac.status === "boarded" ? "boarded" : "briefing" });
-    (ac.backlog || []).forEach((g) => bookings.push({ ac, g, kind: "backlog" }));
-  });
-  bookings.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.ac.reg.localeCompare(b.ac.reg)));
+  const nowMs = Date.now();
   const kindMeta = {
     luft: { label: "in der Luft", color: STATUS.luft.color },
     briefing: { label: "Briefing", color: STATUS.briefing.color },
     boarded: { label: "Geboarded", color: STATUS.boarded.color },
-    backlog: { label: "Backlog", color: AMBER },
+    backlog: { label: "wartet", color: AMBER },
   };
+  const lanes = fleet.map((ac) => {
+    const items = [];
+    if (ac.active) {
+      const kind = ac.status === "luft" ? "luft" : ac.status === "boarded" ? "boarded" : "briefing";
+      const when = kind === "luft" && ac.active.takeoffTs ? `seit ${elapsed(ac.active.takeoffTs)} min` : "jetzt";
+      items.push({ g: ac.active, kind, when });
+    }
+    const starts = slotTimes(ac, nowMs).backlogStarts;
+    (ac.backlog || []).forEach((g, i) => {
+      const t = starts[i];
+      items.push({ g, kind: "backlog", when: ac.status === "aus" ? "–" : t == null ? "" : t <= nowMs + 60000 ? "jetzt" : `ca. ${fmtHM(t)}` });
+    });
+    return { ac, items };
+  });
+  const total = lanes.reduce((n, l) => n + l.items.length, 0);
   return (
     <main className="rb-bookings">
       <div className="rb-bookings-bg" aria-hidden="true">
@@ -2335,26 +2347,40 @@ function BookingsView({ fleet, onOpen }) {
         ))}
       </div>
       <div className="rb-bookings-inner">
-        <h2 className="rb-bookings-title">Buchungen <em>({bookings.length})</em></h2>
-        {bookings.length === 0 && <div className="rb-empty2">Aktuell keine Buchungen.</div>}
-        <div className="rb-bookings-grid">
-          {bookings.map(({ ac, g, kind }, i) => {
-            const m = kindMeta[kind];
+        <h2 className="rb-bookings-title">Buchungen <em>({total})</em></h2>
+        <div className="rb-lanes">
+          {lanes.map(({ ac, items }) => {
+            const st = isBlockedNow(ac, nowMs) ? STATUS.gesperrt : STATUS[ac.status] || STATUS.frei;
             return (
-              <button key={ac.id + ":" + (g.id || i)} className="rb-booking-card" style={{ borderColor: m.color + "66" }} onClick={() => onOpen(ac.id)}>
-                <div className="rb-booking-head">
-                  <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
-                  {g.ticket && <span className="rb-ticket-chip">#{g.ticket}</span>}
-                  <span className="rb-booking-status" style={{ background: m.color }}>{m.label}</span>
+              <section key={ac.id} className="rb-lane">
+                <button className="rb-lane-head" onClick={() => onOpen(ac.id)} style={{ borderColor: st.color + "66" }}>
+                  <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
+                  <span className="rb-lane-type">{ac.type}</span>
+                  <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
+                  <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}</span>
+                </button>
+                <div className="rb-lane-track">
+                  {items.length === 0 && <div className="rb-lane-empty">{ac.status === "aus" ? "außer Betrieb" : "keine Buchungen"}</div>}
+                  {items.map(({ g, kind, when }, i) => {
+                    const m = kindMeta[kind];
+                    return (
+                      <button key={g.id || i} className="rb-booking-card rb-lane-card" style={{ borderColor: m.color + "66" }} onClick={() => onOpen(ac.id)}>
+                        <div className="rb-booking-head">
+                          <span className="rb-lane-pos">{i + 1}</span>
+                          <span className="rb-lane-when">{when}</span>
+                          <span className="rb-booking-status" style={{ background: m.color }}>{m.label}</span>
+                        </div>
+                        <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
+                        <div className="rb-booking-meta">
+                          <span><Users size={12} /> {g.guests} {g.guests === 1 ? "Gast" : "Gäste"}</span>
+                          {g.ticket && <span>#{g.ticket}</span>}
+                          <SmsChip g={g} />
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="rb-booking-meta">
-                  <span><Users size={12} /> {g.guests} {g.guests === 1 ? "Gast" : "Gäste"}</span>
-                  {g.totalKg != null && <span><Scale size={12} /> {g.totalKg} kg</span>}
-                  {kind === "luft" && g.takeoffTs && <span><Clock size={12} /> {elapsed(g.takeoffTs)}</span>}
-                  {kind === "backlog" && g.returnTime && <span><Clock size={12} /> zurück {g.returnTime}</span>}
-                </div>
-                <div className="rb-booking-ac"><PlaneIcon size={13} /> {ac.reg} · {ac.type}<SmsChip g={g} /></div>
-              </button>
+              </section>
             );
           })}
         </div>
@@ -2813,6 +2839,19 @@ const CSS = `
 .rb-bookings-title{font-family:var(--font-head);text-transform:uppercase;letter-spacing:.05em;font-size:20px;margin:4px 0 14px;}
 .rb-bookings-title em{color:var(--txt2);font-style:normal;font-weight:400;}
 .rb-bookings-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;}
+.rb-lanes{display:flex;flex-direction:column;gap:12px;}
+.rb-lane{display:flex;gap:10px;align-items:stretch;background:color-mix(in srgb, var(--panel) 70%, transparent);border:1px solid var(--line);border-radius:14px;padding:10px;}
+.rb-lane-head{flex:0 0 150px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:10px 12px;cursor:pointer;color:var(--txt);}
+.rb-lane-head .rb-reg{font-size:16px;}
+.rb-lane-type{font-size:11.5px;color:var(--txt2);}
+.rb-lane-status{font-family:var(--font-mono);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;}
+.rb-lane-count{font-size:11.5px;color:var(--txt2);margin-top:auto;}
+.rb-lane-track{flex:1;display:flex;gap:10px;overflow-x:auto;padding-bottom:4px;scroll-snap-type:x proximity;}
+.rb-lane-card{flex:0 0 210px;scroll-snap-align:start;padding:10px 12px;gap:6px;}
+.rb-lane-pos{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--txt2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;}
+.rb-lane-when{font-family:var(--font-mono);font-size:12.5px;font-weight:700;}
+.rb-lane-empty{align-self:center;font-size:12.5px;color:var(--txt3);padding:0 6px;}
+@media (max-width:640px){.rb-lane{flex-direction:column;}.rb-lane-head{flex:none;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;width:100%;}.rb-lane-count{margin:0 0 0 auto;}}
 .rb-booking-card{text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;}
 .rb-booking-card:hover{filter:brightness(1.08);}
 .rb-booking-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
