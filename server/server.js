@@ -14,6 +14,7 @@ import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
 import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
+import { normalizeMessageInput, messagesFor, ackMessage, pruneMessages } from "../src/messageLogic.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
@@ -339,13 +340,14 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {} };
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [] };
     // Neuformat: { fleet, config, smsLog? } – smsLog ist neu und optional
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
       return { fleet: raw.fleet, config: cleanConfig({ ...DEFAULT_CONFIG, ...(raw.config || {}) }),
-        smsLog: raw.smsLog && typeof raw.smsLog === "object" && !Array.isArray(raw.smsLog) ? raw.smsLog : {} };
+        smsLog: raw.smsLog && typeof raw.smsLog === "object" && !Array.isArray(raw.smsLog) ? raw.smsLog : {},
+        messages: pruneMessages(raw.messages, Date.now()) };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {} };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [] };
 }
 let state = loadState();
 
@@ -749,6 +751,34 @@ async function runSmsTick(source) {
   }
 }
 
+/* ================================================================== */
+/*  Nachrichten an Helfer (Push mit Quittung)                         */
+/* ================================================================== */
+const messageUsers = () => users.filter(kannAnmelden).map((u) => ({ id: u.id, username: u.username, role: u.role }));
+app.post("/api/messages", auth, (req, res) => {
+  if (!can(state.config, req.user.role, "message")) return res.status(403).json({ error: "Nicht erlaubt" });
+  const n = normalizeMessageInput(req.body);
+  if (n.error) return res.status(400).json({ error: n.error });
+  const now = Date.now();
+  const msg = { id: randomBytes(8).toString("hex"), ts: now, fromId: req.user.id, from: req.user.username, text: n.text, roles: n.roles, acks: {} };
+  state.messages = pruneMessages([msg, ...(state.messages || [])], now);
+  persist();
+  broadcast();
+  // Im Protokoll nur Absender, Rollen und Länge – nicht den Text.
+  audit("message_send", { by: req.user.username, roles: n.roles, len: n.text.length });
+  res.json({ ok: true, id: msg.id });
+});
+app.post("/api/messages/:id/ack", auth, (req, res) => {
+  const before = state.messages || [];
+  const m = before.find((x) => x && x.id === req.params.id);
+  if (!m) return res.status(404).json({ error: "Nachricht nicht gefunden" });
+  state.messages = ackMessage(before, m.id, req.user, Date.now());
+  persist();
+  broadcast();
+  audit("message_ack", { user: req.user.username, id: m.id });
+  res.json({ ok: true });
+});
+
 app.post("/api/sms", auth, async (req, res) => {
   if (!can(state.config, req.user.role, "smsSend")) return res.status(403).json({ error: "Nicht erlaubt" });
   const { groupId, text } = req.body || {};
@@ -872,6 +902,7 @@ function sendState(ws, u) {
       fleet: u.role === "viewer" ? redactFleetForViewer(state.fleet) : state.fleet,
       config: state.config,
       smsLog: u.role === "viewer" ? {} : state.smsLog, smsStatus: smsStatus(),
+      messages: messagesFor(state.messages, u, can(state.config, u.role, "message"), messageUsers(), Date.now()),
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
@@ -983,7 +1014,7 @@ wss.on("connection", (ws) => {
       return ablehnen("error");
     }
     // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
-    if (m.type === "endOfDay" || m.type === "reset") state.smsLog = {};
+    if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; }
     persist();
     broadcast();
     let extra = {};

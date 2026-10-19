@@ -62,6 +62,12 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   Dispatch): im Buchungs-Tab per Ziehen oder Pfeil links/rechts, in der
   Detail-Ansicht per Ziehen oder Pfeil hoch/runter. Der Server sortiert über die
   Gruppen-id (Aktion `reorderBacklog`), die Slot-Zeiten rechnen sich neu.
+* **Nachrichten an Helfer** (Recht „Nachrichten an Helfer“, Standard Dispatch,
+  Admin immer): Megafon-Symbol oben rechts – Text an alle oder an ausgewählte
+  Rollen. Bei den Empfängern erscheint ein Overlay, das quittiert werden muss;
+  der Absender sieht je Nachricht, wer quittiert hat und wer noch nicht.
+  Nachrichten bleiben 24 Stunden, der Tagesabschluss löscht sie; im Protokoll
+  stehen nur Absender, Rollen und Textlänge.
 * **Ansicht als Rolle (Admin):** Auswahlfeld oben rechts – das Board so sehen,
   wie Dispatch, Groundcrew, Spotter, Kasse oder Viewer es sehen (Knöpfe,
   Einstellungen, beim Viewer ohne Gästedaten). Reine Vorschau: Aktionen sind
