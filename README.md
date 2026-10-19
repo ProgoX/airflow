@@ -68,6 +68,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   der Absender sieht je Nachricht, wer quittiert hat und wer noch nicht.
   Nachrichten bleiben 24 Stunden, der Tagesabschluss löscht sie; im Protokoll
   stehen nur Absender, Rollen und Textlänge.
+* **Ansicht als Rolle (Admin):** Auswahlfeld oben rechts – das Board so sehen,
+  wie Dispatch, Groundcrew, Spotter, Kasse oder Viewer es sehen (Knöpfe,
+  Einstellungen, beim Viewer ohne Gästedaten). Reine Vorschau: Aktionen sind
+  gesperrt, ein Band oben zeigt die Vorschau und beendet sie.
 * **Info-Symbol bei voller Warteliste:** ab einer einstellbaren Zahl wartender
   Gruppen (Einstellungen → Anzeige & Texte, Standard 3) zeigen Kachel und
   Buchungs-Tab ein Info-Symbol; bei der Buchung erscheint ein Hinweis mit der
