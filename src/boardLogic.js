@@ -4,6 +4,8 @@
  *  beide Seiten exakt gleich rechnen. Aktionen tragen ihre IDs/Zeiten
  *  bereits mit (clientseitig erzeugt) → deterministisch.
  * ================================================================== */
+import { hmToMs, blockRanges, slotTimes } from "./slots.js";
+
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
 export const seat = (name, arm) => ({ id: uid(), name, arm });
@@ -117,6 +119,7 @@ export const DEFAULT_CONFIG = {
   eventName: "",
   backlogWarn: 3,   // Info-Symbol, sobald so viele Gruppen an einem Flieger warten
   autoPrint: true,
+  guestStatus: false, // öffentliche Gäste-Statusseite (/status) – standardmäßig aus
   sms: DEFAULT_SMS,
   rights: DEFAULT_RIGHTS,
 };
@@ -124,9 +127,9 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 // "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
-export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn"];
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "guestStatus"];
 export const CONFIG_TEXT_MAX = 120;
-export const configValueOk = (k, v) => (k === "autoPrint" ? typeof v === "boolean"
+export const configValueOk = (k, v) => (k === "autoPrint" || k === "guestStatus" ? typeof v === "boolean"
   : k === "backlogWarn" ? Number.isInteger(v) && v >= 1 && v <= 50
   : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
 /* Ab wie vielen wartenden Gruppen ein Flieger als „voll“ markiert wird. */
@@ -212,22 +215,10 @@ export function applyConfig(config, a) {
   }
 }
 
-/* ------------------------------------------------------------------ *
- *  Slot-Zeiten – geteilt, damit der Server für die Auto-SMS exakt so
- *  rechnet wie das Board. Sperrzeiten sind "HH:MM" in Ortszeit; der
- *  Server setzt dafür TZ=Europe/Berlin (siehe server.js).
- * ------------------------------------------------------------------ */
-// String(...) statt .split direkt: eine kaputte Sperre (Zahl statt "HH:MM")
-// aus einer alten board.json darf hier nicht werfen – das brach Board,
-// Auto-SMS und Buchungen für alle.
-export const hmToMs = (hm, baseNow) => { const [h, m] = String(hm || "0:0").split(":").map(Number); const d = new Date(baseNow); d.setHours(h || 0, m || 0, 0, 0); return d.getTime(); };
-
-export function blockRanges(ac, nowMs) {
-  return (ac.blocks || [])
-    .map((b) => ({ id: b.id, reason: b.reason, s: hmToMs(b.start, nowMs), e: hmToMs(b.end, nowMs) }))
-    .filter((b) => b.e > b.s && b.e > nowMs)
-    .sort((a, b) => a.s - b.s);
-}
+/* Slot-Zeiten (hmToMs, blockRanges, slotTimes) liegen in slots.js – Board,
+   Auto-SMS und Gäste-Statusseite rechnen damit gleich. Hier re-exportiert,
+   damit bestehende Importe aus boardLogic.js weiter funktionieren. */
+export { hmToMs, blockRanges, slotTimes };
 
 export const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 
@@ -252,19 +243,6 @@ export function blockedTarget(fleet, a, nowMs) {
   }
 }
 
-/* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
-   (backlogStarts) und wann der nächste ganz freie Slot beginnt (next). */
-export function slotTimes(ac, nowMs) {
-  if (ac.status === "aus") return { backlogStarts: [], next: null };
-  const cycle = (ac.cycleMin || 40) * 60000;
-  const blocks = blockRanges(ac, nowMs);
-  const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
-  let t = nowMs;
-  if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
-  const backlogStarts = [];
-  for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
-  return { backlogStarts, next: clear(t) };
-}
 
 /* ------------------------------------------------------------------ *
  *  Im W&B-Editor tatsächlich editierbare Felder eines Fliegers.
