@@ -14,6 +14,7 @@ import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
 import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
+import { guestStatus } from "../src/guestStatus.js";
 import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages } from "../src/messageLogic.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
@@ -323,6 +324,7 @@ setInterval(() => {
   for (const [t, s] of sessions) if (s.expires < now) sessions.delete(t);
   limiter.prune(now);
   accountLimiter.prune(now);
+  guestLimiter.prune(now);
   pruneAudit(now);
   kickRevokedSockets();
 }, 60 * 60 * 1000).unref?.();
@@ -454,6 +456,25 @@ function requireAdmin(req, res, next) {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Nur für Admins" });
   next();
 }
+
+/* Gäste-Statusseite (/status): öffentlich, ohne Login, nur wenn in den
+   Einstellungen eingeschaltet. Antwort ohne personenbezogene Daten (siehe
+   src/guestStatus.js). Drossel pro IP gegen das Durchprobieren von Tickets –
+   großzügig, weil viele Gäste im Mobilfunk hinter derselben IP sitzen
+   (Carrier-NAT). Wirkt pro Gast nur mit TRUST_PROXY=1 hinter dem Proxy. */
+const guestLimiter = createLoginLimiter({ max: 120, windowMs: 60 * 1000, lockMs: 2 * 60 * 1000 });
+app.get("/api/guest-status", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!state.config.guestStatus) return res.status(404).json({ error: "inaktiv" });
+  const ip = req.ip || "";
+  const sec = guestLimiter.blockedSec(ip);
+  if (sec) { res.setHeader("Retry-After", String(sec)); return res.status(429).json({ error: "zu viele Anfragen", retrySec: sec }); }
+  guestLimiter.noteFail(ip); // zählt jede Anfrage
+  const ticket = String(req.query.ticket || "").slice(0, 40);
+  if (!ticket.trim()) return res.status(400).json({ error: "Ticketnummer fehlt" });
+  const now = Date.now();
+  res.json({ ...guestStatus(state.fleet, ticket, now), now });
+});
 
 app.get("/api/branding", (_req, res) => {
   res.json({ title: APP_TITLE, subtitle: state.config.subtitle || "" });
@@ -851,6 +872,13 @@ app.all("/api/sms/tick", async (req, res) => {
    Browser jedes Mal kurz nach und holt sich die neue Fassung von selbst;
    Strg+F5 nach einem Update ist damit nicht mehr nötig. */
 const CACHE_EWIG = "public, max-age=31536000, immutable";
+/* /status/ → /status: Vite baut mit base "./" (relative Asset-Pfade); unter
+   /status/ würden die Assets sonst unter /status/assets/... gesucht. */
+app.get(/^\/status\/+$/, (req, res) => {
+  const q = req.originalUrl.indexOf("?");
+  res.redirect(301, "/status" + (q >= 0 ? req.originalUrl.slice(q) : ""));
+});
+
 if (fs.existsSync(DIST)) {
   app.use(express.static(DIST, {
     setHeaders: (res, filePath) => {

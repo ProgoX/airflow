@@ -74,6 +74,15 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   wie Dispatch, Groundcrew, Spotter, Kasse oder Viewer es sehen (Knöpfe,
   Einstellungen, beim Viewer ohne Gästedaten). Reine Vorschau: Aktionen sind
   gesperrt, ein Band oben zeigt die Vorschau und beendet sie.
+* **Gäste-Statusseite** (`/status`, standardmäßig **aus**; Einstellungen →
+  Anzeige & Texte): Gäste scannen am Stand einen QR-Code, geben ihre
+  Ticketnummer ein und sehen live, ob sie warten (mit geschätzter Zeit und
+  Gruppen davor), dran sind, in der Luft sind oder schon gelandet. Die Seite
+  zeigt **keine personenbezogenen Daten** – nur Status, Uhrzeiten,
+  Kennzeichen/Typ und Personenzahl. Kein Login, Abfragen pro IP gedrosselt
+  (120/min). In den Einstellungen gibt es Link, QR-Vorschau und „QR-Schild
+  drucken“ (A4). Die geschätzte Zeit kommt aus derselben Slot-Rechnung wie
+  das Board (`src/slots.js`).
 * **Info-Symbol bei voller Warteliste:** ab einer einstellbaren Zahl wartender
   Gruppen (Einstellungen → Anzeige & Texte, Standard 3) zeigen Kachel und
   Buchungs-Tab ein Info-Symbol; bei der Buchung erscheint ein Hinweis mit der
@@ -305,7 +314,8 @@ erwartet einen CommonJS-Einstiegspunkt.
 | ------------- | ------- | --------- |
 | `PORT`        | `3000`  | Port, auf dem der Server lauscht |
 | `AUDIT_RETENTION_DAYS` | `30` | Nach so vielen Tagen werden Einträge aus `data/audit.log` gelöscht |
-| `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. |
+| `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. Ohne die Variable hätten auch alle Gäste der Statusseite ein gemeinsames Abfragelimit. |
+| `TZ` | `Europe/Berlin` | Zeitzone für Sperrzeiten, SMS und die Zeiten auf der Gäste-Statusseite (wird gesetzt, falls leer) |
 
 **`TRUST_PROXY=1` gehört auf dem Webhosting gesetzt.** Ohne die Variable
 ignoriert der Server `X-Forwarded-For` – dann sieht er nur die IP des Proxys,
@@ -346,6 +356,7 @@ die App aktivieren. SSL in konsoleH einschalten.
    ```bash
    cd ~/public_html/airflow
    git pull
+   npm install        # neue Abhängigkeiten, z. B. qrcode
    npm run build
    ```
 2. **Neustart über konsoleH**: in der Node.js-Konfiguration der Subdomain
@@ -357,7 +368,8 @@ die App aktivieren. SSL in konsoleH einschalten.
 3. Im Browser **Strg+F5**.
 
 Der Neustart aus Schritt 2 ist nur nötig, wenn sich etwas unter `server/`,
-`src/boardLogic.js` oder `src/smsLogic.js` geändert hat. Bei reinen Frontend-Änderungen genügen
+`src/boardLogic.js`, `src/smsLogic.js`, `src/slots.js`, `src/guestStatus.js` oder
+`src/messageLogic.js` geändert hat. Bei reinen Frontend-Änderungen genügen
 `npm run build` + Strg+F5.
 
 ### Andere Deployment-Varianten
@@ -474,10 +486,14 @@ Falsche Secrets werden nach 8 Fehlversuchen für 15 Minuten gesperrt.
 
 ```
 src/RundflugBoard.jsx   Browser-Client (UI, WebSocket, W&B-Berechnung, Druck)
-src/boardLogic.js       geteilter Reducer + Seed-Flotte + Slot-Berechnung (Client & Server)
+src/boardLogic.js       geteilter Reducer + Seed-Flotte (Client & Server)
+src/slots.js            Slot-Berechnung (Sperrzeiten, Wartezeiten) für Board, Auto-SMS, Gästeseite
+src/guestStatus.js      Status zu einer Ticketnummer ohne personenbezogene Daten
+src/GuestStatus.jsx     öffentliche Gäste-Statusseite /status (eigener Chunk)
+src/messageLogic.js     Nachrichten an Helfer (Push mit Quittung)
 src/smsLogic.js         geteilte SMS-Logik: Nummern, Platzhalter, Regeln, Löschfrist
 server/sms.js           LOX24-Versand (nur Server, Token aus Env)
-src/main.jsx            Einstiegspunkt
+src/main.jsx            Einstiegspunkt: /status → Gästeseite, sonst Board (je eigener Chunk)
 server/server.js        Express + WebSocket-Sync, Auth, Rollen, JSON-Persistenz
 app.cjs                 CommonJS-Startwrapper für konsoleH
 index.html              Vite-Einstiegspunkt

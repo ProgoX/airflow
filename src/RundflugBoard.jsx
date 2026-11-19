@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, hmToMs, blockRanges, slotTimes, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer } from "./boardLogic.js";
+import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
@@ -270,8 +271,8 @@ const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
 
-/* slotTimes/blockRanges/hmToMs liegen in boardLogic.js (der Server braucht
-   sie für die Auto-SMS). nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
+/* slotTimes/blockRanges/hmToMs liegen in slots.js (der Server braucht
+   sie für Auto-SMS und Gäste-Statusseite). nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
 const nextSlotMs = (ac, nowMs) => slotTimes(ac, nowMs).next;
 
 /* Wann wäre der nächste Platz für eine Gruppe dieser Größe verfügbar?
@@ -2560,6 +2561,63 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   );
 }
 
+/* Gäste-Statusseite ein-/ausschalten, Link + QR-Code, QR-Schild drucken.
+   qrcode wird erst hier dynamisch geladen – das Board-Bundle bleibt schlank. */
+function GuestStatusSettings({ cfg, onSaveConfig }) {
+  const on = !!(cfg && cfg.guestStatus);
+  const url = `${location.origin}/status`;
+  const [svg, setSvg] = useState("");
+  useEffect(() => {
+    if (!on) return;
+    let alive = true;
+    import("qrcode")
+      .then((m) => (m.default || m).toString(url, { type: "svg", margin: 1, errorCorrectionLevel: "M" }))
+      .then((x) => { if (alive) setSvg(x); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [on, url]);
+  const printSign = () => {
+    if (!svg) return;
+    const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>QR-Schild</title>
+<style>@page{size:A4;margin:15mm}body{font-family:Arial,Helvetica,sans-serif;color:#000;text-align:center;margin:0}
+h1{font-size:44pt;margin:6mm 0 4mm}p{font-size:17pt;margin:0 0 4mm;line-height:1.35}
+.qr{width:120mm;height:120mm;margin:6mm auto}.qr svg{width:100%;height:100%}
+.url{font-family:"Courier New",monospace;font-size:16pt;margin-top:4mm}.ft{margin-top:10mm;font-size:13pt;color:#333}</style></head><body>
+<h1>Wann fliegen Sie?</h1>
+<p>Scannen Sie den QR-Code und geben Sie Ihre Ticketnummer ein.<br>Sie sehen dann live, wann Sie dran sind.</p>
+<div class="qr">${svg}</div>
+<div class="url">${esc(url)}</div>
+<div class="ft"><b>${esc(APP_TITLE)}</b>${cfg && cfg.subtitle ? " &middot; " + esc(cfg.subtitle) : ""}</div>
+</body></html>`;
+    const old = document.getElementById("rb-qr-frame");
+    if (old) old.remove();
+    const fr = document.createElement("iframe");
+    fr.id = "rb-qr-frame";
+    fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+    fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) {} };
+    fr.srcdoc = html;
+    document.body.appendChild(fr);
+  };
+  return (
+    <div className="rb-guest-status">
+      <label className="rb-kid-check" style={{ marginTop: 8 }}>
+        <input type="checkbox" checked={on} onChange={(e) => onSaveConfig({ guestStatus: e.target.checked })} /> Gäste-Statusseite aktiv (Gäste fragen per QR-Code ihre Flugzeit ab)
+      </label>
+      {on && (
+        <div className="rb-guest-status-box">
+          <div className="rb-guest-qr" aria-label="QR-Code zur Gäste-Statusseite" dangerouslySetInnerHTML={{ __html: svg }} />
+          <div className="rb-guest-status-info">
+            <a href={url} target="_blank" rel="noopener noreferrer">{url}</a>
+            <p className="rb-hint" style={{ margin: 0 }}>Gäste sehen nur Status und Uhrzeit zu ihrer Ticketnummer – keine Namen oder Gewichte.</p>
+            <button className="rb-secondary" disabled={!svg} onClick={printSign}><Printer size={15} /> QR-Schild drucken</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -2673,6 +2731,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         <label className="rb-kid-check" style={{ marginTop: 10 }}>
           <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
         </label>
+        <GuestStatusSettings cfg={cfg} onSaveConfig={onSaveConfig} />
         <div className="rb-field rb-backlog-warn-field" style={{ marginTop: 10 }}>
           <label>Info-Symbol, wenn so viele Gruppen an einem Flieger warten</label>
           <input type="number" min="1" max="50" value={backlogWarnOf(cfg)}
@@ -3156,6 +3215,11 @@ const CSS = `
 .rb-msg-ok,.rb-msg-open{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;border:1px solid;}
 .rb-msg-ok{color:#2DD46A;border-color:rgba(45,212,106,.45);}
 .rb-msg-open{color:var(--txt2);border-color:var(--line);}
+.rb-guest-status-box{display:flex;gap:14px;align-items:flex-start;margin-top:8px;flex-wrap:wrap;}
+.rb-guest-qr{width:104px;height:104px;flex:0 0 104px;background:#fff;border-radius:8px;padding:4px;}
+.rb-guest-qr svg{width:100%;height:100%;display:block;}
+.rb-guest-status-info{flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;}
+.rb-guest-status-info a{font-family:var(--font-mono);font-size:13px;color:#22D3EE;word-break:break-all;}
 .rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
 .rb-backlog-info{display:inline-flex;align-items:center;color:#F5B544;margin-left:4px;vertical-align:middle;cursor:help;}
 .rb-ac-backlog-info{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#F5B544;}
