@@ -18,6 +18,8 @@ import { guestStatus } from "../src/guestStatus.js";
 import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages } from "../src/messageLogic.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
+import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
+import { parseWebhook, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, maskWa } from "../src/waLogic.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
 import { newSecret, verifyTotp, otpauthUri } from "./totp.js";
 import { pruneAuditText, retentionDays } from "./auditRetention.js";
@@ -342,14 +344,16 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [] };
-    // Neuformat: { fleet, config, smsLog? } – smsLog ist neu und optional
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {} };
+    // Neuformat: { fleet, config, smsLog?, waLinks? } – smsLog/waLinks sind optional
+    const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
       return { fleet: raw.fleet, config: cleanConfig({ ...DEFAULT_CONFIG, ...(raw.config || {}) }),
-        smsLog: raw.smsLog && typeof raw.smsLog === "object" && !Array.isArray(raw.smsLog) ? raw.smsLog : {},
-        messages: pruneMessages(raw.messages, Date.now()) };
+        smsLog: obj(raw.smsLog),
+        messages: pruneMessages(raw.messages, Date.now()),
+        waLinks: obj(raw.waLinks) };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [] };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {} };
 }
 let state = loadState();
 
@@ -394,7 +398,9 @@ const app = express();
    Achtung: davon hängt auch req.secure und damit der HSTS-Header ab. */
 const TRUST_PROXY = /^(1|true|yes|on)$/i.test(String(process.env.TRUST_PROXY || ""));
 if (TRUST_PROXY) app.set("trust proxy", 1);
-app.use(express.json({ limit: "1mb" }));
+/* Für den WhatsApp-Webhook den rohen Body aufheben: die Signatur von Meta
+   wird über die Originalbytes gerechnet, nicht über neu serialisiertes JSON. */
+app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { if (req.originalUrl.startsWith("/api/whatsapp/")) req.rawBody = Buffer.from(buf); } }));
 
 // Sicherheits-Header (HSTS wird hier gesetzt, sobald über HTTPS ausgeliefert)
 app.use((req, res, next) => {
@@ -710,7 +716,13 @@ app.put("/api/users/:id/password", auth, (req, res) => {
 const SMS_TEXT_MAX = 1530;
 const SMS_TICK_SECRET = (process.env.SMS_TICK_SECRET || "").trim();
 
-const smsStatus = () => ({ tokenConfigured: tokenConfigured(), tickEndpoint: !!SMS_TICK_SECRET });
+const smsStatus = () => ({
+  tokenConfigured: tokenConfigured(), tickEndpoint: !!SMS_TICK_SECRET,
+  wa: { configured: waConfigured(), webhook: waWebhookConfigured(), number: cachedDisplayNumber() },
+});
+
+/* Offene WhatsApp-Chats einer Buchung – nur wenn WhatsApp eingerichtet ist. */
+const waFor = (groupId, now = Date.now()) => (waConfigured() ? openWaIds(state.waLinks, groupId, now) : []);
 
 function updateSmsEntry(groupId, entryId, patch) {
   const list = state.smsLog[groupId];
@@ -722,21 +734,34 @@ function updateSmsEntry(groupId, entryId, patch) {
   return next;
 }
 
-async function deliverSms({ groupId, to, text, slotTs, kind, ruleId = null, ruleName = "", by = "" }) {
+/* Kanal: offener WhatsApp-Chat geht vor (kostenlos, der Gast hat selbst
+   geschrieben), sonst SMS an die Nummer der Buchung. Der Testmodus gilt
+   für beide Kanäle gleich. */
+async function deliverSms({ groupId, to, wa = [], text, slotTs, kind, ruleId = null, ruleName = "", by = "" }) {
   const sms = smsConfig(state.config);
+  const channel = wa.length ? "wa" : "sms";
   const entry = {
-    id: randomBytes(6).toString("hex"), ts: Date.now(), kind, ruleId, ruleName, by,
-    text, to: maskPhone(to), test: !!sms.dryRun, status: "pending", slotTs: slotTs ?? null,
+    id: randomBytes(6).toString("hex"), ts: Date.now(), kind, ruleId, ruleName, by, channel,
+    text, to: channel === "wa" ? wa.map(maskWa).join(", ") : maskPhone(to), test: !!sms.dryRun, status: "pending", slotTs: slotTs ?? null,
   };
   state.smsLog = { ...state.smsLog, [groupId]: [...(state.smsLog[groupId] || []), entry] };
   persistNow();
   broadcast();
-  const r = await sendSms({ to, text, sender: sms.sender, callbackData: groupId, dryRun: sms.dryRun });
+  let r;
+  if (channel === "wa") {
+    const results = [];
+    for (const id of wa) results.push(await sendWhatsApp({ to: id, text, dryRun: sms.dryRun }));
+    const ok = results.find((x) => x.status !== "error");
+    r = ok ? { status: ok.status, parts: 1 } : { status: "error", parts: 1, error: (results[0] && results[0].error) || "WhatsApp-Versand fehlgeschlagen" };
+  } else {
+    r = await sendSms({ to, text, sender: sms.sender, callbackData: groupId, dryRun: sms.dryRun });
+  }
   const done = updateSmsEntry(groupId, entry.id, { status: r.status, parts: r.parts, ...(r.error ? { error: r.error } : {}) }) || { ...entry, status: r.status };
   persistNow();
   broadcast();
-  console.log(`  SMS ${done.test ? "[Test]" : "[echt]"} ${kind}${ruleName ? ` „${ruleName}"` : ""} · Buchung ${groupId} · ${done.status}${r.error ? ` · ${r.error}` : ""}`);
-  audit("sms", { groupId, kind, ruleId, by, test: done.test, status: done.status, parts: r.parts, error: r.error });
+  const label = channel === "wa" ? "WhatsApp" : "SMS";
+  console.log(`  ${label} ${done.test ? "[Test]" : "[echt]"} ${kind}${ruleName ? ` „${ruleName}"` : ""} · Buchung ${groupId} · ${done.status}${r.error ? ` · ${r.error}` : ""}`);
+  audit("sms", { groupId, kind, channel, ruleId, by, test: done.test, status: done.status, parts: r.parts, error: r.error });
   return done;
 }
 
@@ -757,13 +782,21 @@ async function runSmsTick(source) {
       broadcast();
       audit("sms_purge", { source });
     }
+    const waPurged = purgeWaLinks(state.waLinks, startOfDay(now));
+    if (waPurged.changed) {
+      state.waLinks = waPurged.waLinks;
+      persistNow();
+      broadcast();
+      audit("wa_purge", { source });
+    }
     const sms = smsConfig(state.config);
     if (!sms.auto) return { due: 0, sent: 0, auto: false };
-    if (!sms.dryRun && !tokenConfigured()) return { due: 0, sent: 0, error: "LOX24_API_TOKEN fehlt" };
-    const due = dueSms(state.fleet, sms, state.smsLog, now);
+    // Ohne LOX24-Token im Echtbetrieb nur noch die Buchungen mit WhatsApp-Chat.
+    const smsMoeglich = sms.dryRun || tokenConfigured();
+    const due = dueSms(state.fleet, sms, state.smsLog, now, (gid) => waFor(gid, now)).filter((d) => d.wa.length || smsMoeglich);
     let sent = 0;
     for (const d of due) {
-      const e = await deliverSms({ groupId: d.groupId, to: d.to, text: d.text, slotTs: d.slotTs, kind: "auto", ruleId: d.rule.id, ruleName: d.rule.name || "" });
+      const e = await deliverSms({ groupId: d.groupId, to: d.to, wa: d.wa, text: d.text, slotTs: d.slotTs, kind: "auto", ruleId: d.rule.id, ruleName: d.rule.name || "" });
       if (e.status !== "error") sent++;
     }
     return { due: due.length, sent, test: !!sms.dryRun };
@@ -823,14 +856,15 @@ app.post("/api/sms", auth, async (req, res) => {
     return res.status(500).json({ error: "Buchung konnte nicht geprüft werden" });
   }
   if (!b) return res.status(404).json({ error: "Buchung nicht gefunden" });
+  const wa = waFor(groupId);
   const to = normalizePhone(b.g.phone);
-  if (!to) return res.status(400).json({ error: "Keine gültige Telefonnummer an der Buchung" });
+  if (!to && !wa.length) return res.status(400).json({ error: "Keine gültige Telefonnummer und kein offener WhatsApp-Chat an der Buchung" });
   const sms = smsConfig(state.config);
-  if (!sms.dryRun && !tokenConfigured()) {
+  if (!wa.length && !sms.dryRun && !tokenConfigured()) {
     return res.status(503).json({ error: "Echter Versand deaktiviert: LOX24_API_TOKEN ist auf dem Server nicht gesetzt." });
   }
   try {
-    const entry = await deliverSms({ groupId, to, text: text.trim(), slotTs: b.slotTs, kind: "manual", by: req.user.username });
+    const entry = await deliverSms({ groupId, to, wa, text: text.trim(), slotTs: b.slotTs, kind: "manual", by: req.user.username });
     res.status(entry.status === "error" ? 502 : 200).json({ ok: entry.status !== "error", entry });
   } catch (e) {
     res.status(500).json({ error: "Versand fehlgeschlagen" });
@@ -860,6 +894,69 @@ app.all("/api/sms/tick", async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: "Tick fehlgeschlagen" });
   }
+});
+
+/* ================================================================== */
+/*  WhatsApp-Bot (Meta Cloud API) – Gast schreibt zuerst              */
+/* ================================================================== */
+/* Ohne WHATSAPP_*-Umgebungsvariablen ist der Webhook abgeschaltet (404).
+   Eingehend nur mit gültiger Signatur von Meta. Antworten auf Nachrichten
+   des Gastes gehen auch im SMS-Testmodus raus: Sie liegen im 24-h-Fenster
+   (kostenlos) und erreichen nur, wer selbst geschrieben hat. Ins Log und
+   Audit kommen weder Nummern noch Texte. */
+const waSeen = new Map();                      // Nachrichten-ID -> Zeit (Meta wiederholt Zustellungen)
+const waChatLimiter = createLoginLimiter({ max: 20, windowMs: 60 * 60 * 1000, lockMs: 60 * 60 * 1000 });
+const waIpLimiter = createLoginLimiter({ max: 30, windowMs: 15 * 60 * 1000, lockMs: 15 * 60 * 1000 });
+
+function seenBefore(id, now) {
+  if (waSeen.has(id)) return true;
+  waSeen.set(id, now);
+  if (waSeen.size > 2000) for (const [k, t] of waSeen) { if (now - t > 24 * 3600 * 1000 || waSeen.size > 1500) waSeen.delete(k); else break; }
+  return false;
+}
+
+async function handleWaMessage(m) {
+  const now = Date.now();
+  if (seenBefore(m.id, now)) return;
+  if (waChatLimiter.blockedSec(m.from)) return;          // Schleifen/Spam: still ignorieren
+  waChatLimiter.noteFail(m.from);
+  const text = m.type === "text" ? m.text : "";
+  const r = handleIncoming({ fleet: state.fleet, waLinks: state.waLinks, wa: m.from, text, now });
+  if (r.waLinks !== state.waLinks) {
+    state.waLinks = r.waLinks;
+    persistNow();
+    broadcast();
+  }
+  const sent = await sendWhatsApp({ to: m.from, text: r.reply, dryRun: false });
+  console.log(`  WhatsApp eingehend · ${r.event}${r.groupId ? ` · Buchung ${r.groupId}` : ""} · Antwort ${sent.status}${sent.error ? ` · ${sent.error}` : ""}`);
+  audit("wa_in", { event: r.event, groupId: r.groupId, reply: sent.status, error: sent.error });
+}
+
+app.get("/api/whatsapp/webhook", (req, res) => {
+  if (!waWebhookConfigured()) return res.status(404).json({ error: "WhatsApp nicht eingerichtet" });
+  const ch = verifyChallenge(req.query);
+  if (!ch) { audit("wa_verify_fail", { ip: req.ip }); return res.status(403).send("Forbidden"); }
+  audit("wa_verify", {});
+  res.type("text/plain").send(ch);
+});
+
+app.post("/api/whatsapp/webhook", (req, res) => {
+  if (!waWebhookConfigured()) return res.status(404).json({ error: "WhatsApp nicht eingerichtet" });
+  const ip = req.ip || "?";
+  if (waIpLimiter.blockedSec(ip)) return res.status(429).json({ error: "zu viele Anfragen" });
+  if (!validSignature(req.rawBody, req.get("X-Hub-Signature-256"))) {
+    waIpLimiter.noteFail(ip);
+    audit("wa_signature_fail", { ip });
+    return res.status(401).json({ error: "Signatur ungültig" });
+  }
+  // Meta erwartet schnell ein 200 – verarbeitet wird danach.
+  res.sendStatus(200);
+  const msgs = parseWebhook(req.body);
+  (async () => {
+    for (const m of msgs) {
+      try { await handleWaMessage(m); } catch (e) { console.error("WhatsApp-Nachricht fehlgeschlagen:", e && e.message); }
+    }
+  })();
 });
 
 /* ---- gebautes Frontend ausliefern ----
@@ -940,6 +1037,7 @@ function sendState(ws, u) {
       fleet: u.role === "viewer" ? redactFleetForViewer(state.fleet) : state.fleet,
       config: state.config,
       smsLog: u.role === "viewer" ? {} : state.smsLog, smsStatus: smsStatus(),
+      waLinks: u.role === "viewer" ? {} : waLinksForClient(state.waLinks, Date.now()),
       messages: messagesFor(state.messages, u, can(state.config, u.role, "message"), messageUsers(), Date.now()),
       role: u.role, username: u.username, userId: u.id,
     }));
@@ -1052,7 +1150,7 @@ wss.on("connection", (ws) => {
       return ablehnen("error");
     }
     // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
-    if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; }
+    if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; state.waLinks = {}; }
     persist();
     broadcast();
     let extra = {};
@@ -1110,7 +1208,10 @@ server.listen(PORT, () => {
   if (!TRUST_PROXY) console.log(`               Hinter einem Proxy (Webhosting) TRUST_PROXY=1 setzen.`);
   const sms = smsConfig(state.config);
   console.log(`  SMS (LOX24): ${sms.dryRun ? "Testmodus" : "echter Versand"} · Auto-SMS ${sms.auto ? "AN" : "AUS"} · Token ${tokenConfigured() ? "gesetzt" : "FEHLT (echter Versand deaktiviert)"} · Tick-Endpoint ${SMS_TICK_SECRET ? "aktiv" : "aus"}`);
+  console.log(`  WhatsApp:    ${waConfigured() ? "Versand eingerichtet" : "aus (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID fehlen)"} · Webhook ${waWebhookConfigured() ? "aktiv (/api/whatsapp/webhook)" : "aus"}`);
   console.log("");
+  // Nummer für den wa.me-Link einmal holen, dann allen Tablets schicken.
+  if (waConfigured()) getDisplayNumber().then((n) => { if (n) broadcast(); }).catch(() => {});
   // Auto-SMS jede Minute prüfen (plus einmal direkt nach dem Start).
   const tick = () => runSmsTick("interval").catch((e) => console.error("SMS-Prüfung fehlgeschlagen:", e && e.message));
   tick();
