@@ -1,7 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "crypto";
-import { parseWebhook, parseCommand, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, linkWa, WA_SAFE_MS } from "../src/waLogic.js";
+import { parseWebhook, parseCommand, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, linkWa, WA_SAFE_MS, WA_START_TEXT } from "../src/waLogic.js";
 import { findGroupByTicket } from "../src/guestStatus.js";
 import { dueSms } from "../src/smsLogic.js";
 import { DEFAULT_SMS } from "../src/boardLogic.js";
@@ -43,6 +43,17 @@ describe("WhatsApp: Befehle", () => {
     assert.deepEqual(parseCommand("Ticket 1234").tickets, ["1234"]);
     assert.equal(parseCommand("Hallo").kind, "help");
     assert.equal(parseCommand("").kind, "help");
+    assert.deepEqual(parseCommand("Meine Nummer: 4711 bitte").tickets, ["4711"]);
+  });
+
+  test("Startnachricht vom QR-Code → Begrüßung mit Frage nach Ticket und Optionen", () => {
+    assert.equal(parseCommand(WA_START_TEXT).kind, "help");
+    const r = handleIncoming({ fleet: [], waLinks: {}, wa: WA, text: WA_START_TEXT, now: NOW });
+    assert.equal(r.event, "help");
+    assert.match(r.reply, /Nummer von Ihrem Ticket/);
+    assert.match(r.reply, /Status/);
+    assert.match(r.reply, /Stopp/);
+    assert.deepEqual(r.waLinks, {});
   });
 });
 

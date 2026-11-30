@@ -48,17 +48,20 @@ export function parseWebhook(body) {
 /* ---- Was will der Gast? ---- */
 const STOP_RE = /^\s*(stop|stopp|abmelden|abbestellen|ende)\s*[.!]?\s*$/i;
 const STATUS_RE = /^\s*(status|stand|wann|\?+)\s*[.!?]?\s*$/i;
-const FILLER = new Set(["ticket", "tickets", "ticketnummer", "nummer", "nr", "no", "hallo", "hi", "hey", "moin", "servus", "und", "mein", "meine", "ist", "die", "das", "der", "bitte", "danke", "mit", "für", "fuer", "guten", "tag"]);
+/* Vorausgefüllte Startnachricht hinter dem QR-Code: Der Gast muss nur
+   noch auf „Senden“ tippen. Sie enthält keine Ziffern und landet deshalb
+   bei der Begrüßung mit der Frage nach der Ticketnummer. */
+export const WA_START_TEXT = "Hallo! Ich möchte über meinen Rundflug benachrichtigt werden.";
 
 export function parseCommand(text) {
   const t = String(text || "");
   if (STOP_RE.test(t)) return { kind: "stop" };
   if (STATUS_RE.test(t)) return { kind: "status" };
+  // Als Ticket zählt nur, was eine Ziffer enthält – sonst würde jedes Wort
+  // („Hallo“, „Rundflug“ …) als unbekannte Ticketnummer beantwortet.
   const tokens = (t.match(/#?[A-Za-z0-9][A-Za-z0-9-]{0,19}/g) || [])
-    .map(normTicket).filter((x) => x && !FILLER.has(x));
+    .map(normTicket).filter((x) => x && /\d/.test(x));
   if (!tokens.length) return { kind: "help" };
-  // Ziffern-Tokens zuerst probieren – Ticketnummern sind meist Zahlen.
-  tokens.sort((a, b) => (/\d/.test(b) ? 1 : 0) - (/\d/.test(a) ? 1 : 0));
   return { kind: "ticket", tickets: [...new Set(tokens)].slice(0, 10) };
 }
 
@@ -138,9 +141,21 @@ export function statusText(st, ticket) {
   return `${head}Gelandet${st.landTs ? ` um ${fmtClock(st.landTs)} Uhr` : ""}. Wir hoffen, es hat Ihnen gefallen!`;
 }
 
-export const HELP_TEXT = "Hallo! Schicken Sie uns einfach die Nummer von Ihrem Ticket, z. B. „Ticket 1234“. Wir melden uns dann hier, kurz bevor Ihr Rundflug startet.";
+const OPTIONS = [
+  "Was Sie uns schreiben können:",
+  "• *Ihre Ticketnummer* (z. B. 1234) – Buchung anmelden; für weitere Tickets einfach noch eine Nummer schicken",
+  "• *Status* – wann Sie dran sind",
+  "• *Stopp* – keine Nachrichten mehr",
+].join("\n");
+export const HELP_TEXT = [
+  "Hallo und willkommen bei den Rundflügen! ✈️",
+  "",
+  "Bitte schicken Sie uns jetzt die *Nummer von Ihrem Ticket*. Dann melden wir uns hier, kurz bevor Ihr Flug startet.",
+  "",
+  OPTIONS,
+].join("\n");
 export const STOP_TEXT = "Alles klar, Sie bekommen von uns keine Nachrichten mehr. Bei Fragen helfen wir gern am Rundflugstand.";
-const LINKED_TAIL = "\n\nWir schreiben Ihnen hier, wenn es losgeht. „Status“ zeigt den aktuellen Stand, „Stopp“ meldet Sie ab.";
+const LINKED_TAIL = "\n\nWir schreiben Ihnen hier, wenn es losgeht.\n\n" + OPTIONS;
 
 /* ---- Eine eingehende Nachricht beantworten ----
    Reine Funktion: liefert die Antwort und die neuen Verknüpfungen;
@@ -173,7 +188,7 @@ export function handleIncoming({ fleet, waLinks, wa, text, now }) {
       const st = guestStatus(fleet, t, now);
       if (st.found) return { reply: statusText(st, t), waLinks: links, event: "status-landed" };
     }
-    return { reply: `Zu dieser Nummer finden wir keine Buchung. Bitte schicken Sie die Nummer von Ihrem Ticket, z. B. „Ticket 1234“, oder fragen Sie am Rundflugstand nach.`, waLinks: links, event: "notfound" };
+    return { reply: `Zu dieser Nummer finden wir keine wartende Buchung. Bitte prüfen Sie die Nummer auf Ihrem Ticket und schicken Sie sie noch einmal – oder fragen Sie am Rundflugstand nach.`, waLinks: links, event: "notfound" };
   }
   return { reply: HELP_TEXT, waLinks: links, event: "help" };
 }
