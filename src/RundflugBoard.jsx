@@ -1428,7 +1428,6 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   const [phone, setPhone] = useState("");
   const [smsOk, setSmsOk] = useState(false);
   const [selKey, setSelKey] = useState(null);
-  const [duration, setDuration] = useState(DEFAULT_FLIGHT_MIN);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
 
   const w = weights.slice(0, guests).map(Number);
@@ -1487,7 +1486,6 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
     const c = options.find((o) => o.key === selKey);
-    if (c) setDuration(flightMinOf(c.ac));   // Vorgabe des Fliegers, pro Buchung änderbar
     if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
     if (c && c.kind === "join") setComment((cur) => cur || c.group.comment || "");
   }, [selKey]); // eslint-disable-line
@@ -1508,7 +1506,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
       unit: ac.wb.unit || "m", seating: e.seating,
-      durationMin: duration, returnTime, takeoffTs: undefined,
+      durationMin: flightMinOf(ac), returnTime,   // Flugdauer kommt vom Flieger takeoffTs: undefined,
       ...contact(),
     };
   };
@@ -1538,9 +1536,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   });
   const ticketsUnique = !ticketDup.some(Boolean);
   const ticketsOk = ticketsFilled && ticketsUnique;
-  // Flugdauer muss kleiner als die Umlaufzeit des gewählten Fliegers sein.
-  const durErr = chosen && chosen.kind === "new" ? timesError(cycleMinOf(chosen.ac), duration) : null;
-  const newOk = namesOk && ticketsOk && !durErr;
+  const newOk = namesOk && ticketsOk;
 
   return (
     <Modal onClose={onClose} title="Neue Buchung" wide>
@@ -1684,10 +1680,6 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
 
         {!isJoin && (
           <div className="rb-split">
-            <div className="rb-field"><label>Flugdauer (min)</label>
-              <input type="number" min="1" max={chosen ? cycleMinOf(chosen.ac) - 1 : undefined} value={duration} style={durErr ? { borderColor: RED } : undefined}
-                onChange={(e) => setDuration(Math.round(Number(e.target.value)) || 0)} />
-              {durErr && <span className="rb-hint" style={{ color: RED }}>Muss kleiner als die Umlaufzeit von {chosen.ac.reg} sein ({cycleMinOf(chosen.ac)} min).</span>}</div>
             <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
               <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
           </div>
@@ -1707,8 +1699,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
           </button>
         ) : (
           <>
-            <button className={canStartNow ? "rb-secondary" : "rb-go"} disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-            {canStartNow && <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>}
+            <button className={canStartNow ? "rb-secondary" : "rb-go"} disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            {canStartNow && <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>}
           </>
         )}
       </div>
