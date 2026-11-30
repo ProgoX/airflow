@@ -7,7 +7,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { applyAction, pickEditableAircraft, AIRCRAFT_EDITABLE_KEYS } from "../src/boardLogic.js";
+import { applyAction, pickEditableAircraft, AIRCRAFT_EDITABLE_KEYS, flightMinOf } from "../src/boardLogic.js";
 
 /* ---- eigene, vom Entwickler unabhängige Fixtures ---- */
 const G = (id, over = {}) => ({
@@ -226,7 +226,7 @@ describe("K7 saveAircraft / pickEditableAircraft", () => {
     // um eine stille Abweichung der W&B-Werte auszuschließen.
     const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
     const altNorm = (d) => {
-      const editierbar = { ...d, example: false, cycleMin: num(d.cycleMin) || 40, pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
+      const editierbar = { ...d, example: false, cycleMin: num(d.cycleMin) || 40, flightMin: num(d.flightMin) || flightMinOf(d), pilotName: (d.pilotName || "").trim(), pilotPhone: (d.pilotPhone || "").trim(), wb: { ...d.wb,
         mtow: num(d.wb.mtow), emptyW: num(d.wb.emptyW), emptyArm: num(d.wb.emptyArm),
         pilotW: num(d.wb.pilotW), pilotArm: num(d.wb.pilotArm), fuelW: num(d.wb.fuelW), fuelArm: num(d.wb.fuelArm),
         cgFwd: num(d.wb.cgFwd), cgAft: num(d.wb.cgAft),

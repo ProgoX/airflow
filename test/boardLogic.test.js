@@ -524,7 +524,7 @@ describe("AIRCRAFT_EDITABLE_KEYS", () => {
 
   test("enthält genau die editierbaren Felder", () => {
     assert.deepStrictEqual([...AIRCRAFT_EDITABLE_KEYS].sort(),
-      ["color", "cycleMin", "example", "pilotName", "pilotPhone", "reg", "type", "wb"]);
+      ["color", "cycleMin", "example", "flightMin", "pilotName", "pilotPhone", "reg", "type", "wb"]);
   });
 
   test("enthält keinen Schlüssel des Betriebszustands", () => {
@@ -540,7 +540,7 @@ describe("AIRCRAFT_EDITABLE_KEYS", () => {
     for (const k of betriebszustand) {
       assert.ok(!(k in payload), `norm() darf ${k} nicht mitschicken`);
     }
-    assert.deepStrictEqual(Object.keys(payload).sort(), ["color", "cycleMin", "example", "id", "pilotName", "pilotPhone", "reg", "type", "wb"].sort());
+    assert.deepStrictEqual(Object.keys(payload).sort(), ["color", "cycleMin", "example", "flightMin", "id", "pilotName", "pilotPhone", "reg", "type", "wb"].sort());
   });
 });
 

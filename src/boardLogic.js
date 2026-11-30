@@ -20,7 +20,7 @@ export const DEFAULT_FLEET = [
 ];
 
 export const seedFleet = () =>
-  DEFAULT_FLEET.map((f) => ({ id: uid(), example: false, status: "frei", active: null, backlog: [], cycleMin: 40, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], ...f }));
+  DEFAULT_FLEET.map((f) => ({ id: uid(), example: false, status: "frei", active: null, backlog: [], cycleMin: 40, flightMin: 20, cycleStartTs: null, blocks: [], flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], ...f }));
 
 /* ------------------------------------------------------------------ *
  *  Anzeige-Konfiguration (Titel, Untertitel, Copyright) – geteilt    *
@@ -92,7 +92,7 @@ export const ACTION_CAP = {
   setConfig: "texts",
   setSms: "sms", saveSmsRule: "sms", removeSmsRule: "sms", saveSmsTemplate: "sms", removeSmsTemplate: "sms",
 };
-export const ADMIN_ONLY_ACTIONS = ["saveAircraft", "createAircraft", "removeAircraft", "reset", "importFleet", "endOfDay", "setRights"];
+export const ADMIN_ONLY_ACTIONS = ["saveAircraft", "setFleetTimes", "createAircraft", "removeAircraft", "reset", "importFleet", "endOfDay", "setRights"];
 
 /* Rechte-Tabelle immer vollständig und sauber: nur bekannte Rechte,
    nur konfigurierbare Rollen; fehlende Rechte nehmen den Standard. */
@@ -264,7 +264,32 @@ export function blockedTarget(fleet, a, nowMs) {
  *  Payload in WBEditor.norm(), damit beide Seiten nicht auseinander-
  *  laufen; ein alter Tab mit Vollobjekt ist damit unschädlich.
  * ------------------------------------------------------------------ */
-export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "example", "wb", "color"];
+export const AIRCRAFT_EDITABLE_KEYS = ["reg", "type", "pilotName", "pilotPhone", "cycleMin", "flightMin", "example", "wb", "color"];
+
+/* ------------------------------------------------------------------ *
+ *  Umlaufzeit (Slot) und geplante Flugdauer je Flieger.
+ *  Die Flugdauer muss immer kleiner als die Umlaufzeit sein – der Rest
+ *  ist Zeit für Ein-/Aussteigen und Briefing. Alte Flieger ohne
+ *  flightMin bekommen 20 min (bzw. knapp unter der Umlaufzeit).
+ * ------------------------------------------------------------------ */
+export const DEFAULT_CYCLE_MIN = 40;
+export const DEFAULT_FLIGHT_MIN = 20;
+export const CYCLE_MIN_MIN = 5;
+export const CYCLE_MIN_MAX = 600;
+export const cycleMinOf = (ac) => num(ac && ac.cycleMin) || DEFAULT_CYCLE_MIN;
+export function flightMinOf(ac) {
+  const c = cycleMinOf(ac);
+  const f = num(ac && ac.flightMin);
+  return f > 0 && f < c ? f : Math.max(1, Math.min(DEFAULT_FLIGHT_MIN, c - 1));
+}
+/* Fehlertext oder null. Beide Werte ganze Minuten. */
+export function timesError(cycleMin, flightMin) {
+  const c = Number(cycleMin), f = Number(flightMin);
+  if (!Number.isInteger(c) || c < CYCLE_MIN_MIN || c > CYCLE_MIN_MAX) return `Umlaufzeit: ganze Minuten von ${CYCLE_MIN_MIN} bis ${CYCLE_MIN_MAX}.`;
+  if (!Number.isInteger(f) || f < 1) return "Flugdauer: ganze Minuten, mindestens 1.";
+  if (f >= c) return "Die Flugdauer muss kleiner als die Umlaufzeit sein.";
+  return null;
+}
 
 /* Zahl-Helfer, geteilt mit dem Client (RundflugBoard importiert ihn von
  * hier): leere und ungültige Eingaben werden zu 0, damit aus einem
@@ -286,6 +311,7 @@ export function pickEditableAircraft(d) {
     ...d,
     example: false,
     cycleMin: num(d.cycleMin) || 40,
+    flightMin: num(d.flightMin) || flightMinOf(d),
     pilotName: (d.pilotName || "").trim(),
     pilotPhone: (d.pilotPhone || "").trim(),
     wb: {
@@ -479,6 +505,8 @@ export function checkAction(a) {
       for (const k of TEXT_CONFIG_KEYS) if (k in a.patch && !configValueOk(k, a.patch[k])) return bad(k);
       return { ok: true, action: a };
     }
+    case "setFleetTimes":
+      return timesError(a.cycleMin, a.flightMin) ? bad("flightMin") : { ok: true, action: a };
     case "saveSmsRule":
       return smsRuleOk(a.rule) ? { ok: true, action: a } : bad("rule");
     case "saveSmsTemplate":
@@ -587,8 +615,17 @@ export function applyAction(fleet, a) {
         if (!a.ac || typeof a.ac !== "object" || a.ac.id == null || ac.id !== a.ac.id) return ac;
         const patch = {};
         for (const k of AIRCRAFT_EDITABLE_KEYS) if (k in a.ac) patch[k] = a.ac[k];
-        return { ...ac, ...patch };
+        const next = { ...ac, ...patch };
+        // Flugdauer muss kleiner als die Umlaufzeit bleiben. Ein alter Tab
+        // ohne flightMin schickt nur cycleMin – dann zählt der Ersatzwert.
+        if (("cycleMin" in patch || "flightMin" in patch) && next.flightMin != null &&
+            timesError(next.cycleMin, next.flightMin)) return ac;
+        return next;
       });
+    case "setFleetTimes":
+      // Umlaufzeit und Flugdauer für alle Flieger auf einmal (Admin).
+      if (timesError(a.cycleMin, a.flightMin)) return fleet;
+      return fleet.map((ac) => (ac ? { ...ac, cycleMin: Number(a.cycleMin), flightMin: Number(a.flightMin) } : ac));
     case "createAircraft":
       // Ohne Nutzlast würde ein undefined in der Flotte landen und jede
       // folgende Aktion zum Absturz bringen.

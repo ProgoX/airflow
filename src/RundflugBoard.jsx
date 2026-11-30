@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN } from "./boardLogic.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
@@ -35,7 +35,7 @@ const RED = "#F0506E";
 const OVERDUE_BUFFER_MIN = 5;
 const overdueMin = (ac) => {
   if (ac.status !== "luft" || !ac.active || !ac.active.takeoffTs) return null;
-  const planned = num(ac.active.durationMin) || 20;
+  const planned = num(ac.active.durationMin) || flightMinOf(ac);
   const elapsedM = (Date.now() - ac.active.takeoffTs) / 60000;
   return elapsedM > planned + OVERDUE_BUFFER_MIN ? Math.round(elapsedM - planned) : null;
 };
@@ -1023,6 +1023,7 @@ function Board() {
   const addBlock = (id, b) => dispatch({ type: "addBlock", acId: id, block: { id: uid(), ...b } });
   const removeBlock = (id, bId) => dispatch({ type: "removeBlock", acId: id, blockId: bId });
   const saveAircraft = (ac) => dispatch({ type: "saveAircraft", ac });
+  const setFleetTimes = (cycleMin, flightMin) => dispatch({ type: "setFleetTimes", cycleMin, flightMin });
   const createAircraft = (ac) => dispatch({ type: "createAircraft", ac });
   const removeAircraft = (id) => dispatch({ type: "removeAircraft", acId: id });
   const resetFleet = () => dispatch({ type: "reset" });
@@ -1263,7 +1264,7 @@ function Board() {
       )}
       {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
       {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={uiRole === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
-        onSaveAircraft={saveAircraft} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
+        onSaveAircraft={saveAircraft} onSetFleetTimes={setFleetTimes} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showMessages && <MessagesModal sent={messages.sent || []} onClose={() => setShowMessages(false)} />}
       {(messages.inbox || []).length > 0 && (() => {
         const msg = messages.inbox[0];
@@ -1427,7 +1428,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   const [phone, setPhone] = useState("");
   const [smsOk, setSmsOk] = useState(false);
   const [selKey, setSelKey] = useState(null);
-  const [duration, setDuration] = useState(20);
+  const [duration, setDuration] = useState(DEFAULT_FLIGHT_MIN);
   const [returnTime, setReturnTime] = useState(addMin(nowHM(), 30));
 
   const w = weights.slice(0, guests).map(Number);
@@ -1486,6 +1487,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
     const c = options.find((o) => o.key === selKey);
+    if (c) setDuration(flightMinOf(c.ac));   // Vorgabe des Fliegers, pro Buchung änderbar
     if (c && c.kind === "new") setReturnTime(fmtHM(nextSlotMs(c.ac, Date.now())));
     if (c && c.kind === "join") setComment((cur) => cur || c.group.comment || "");
   }, [selKey]); // eslint-disable-line
@@ -1536,7 +1538,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   });
   const ticketsUnique = !ticketDup.some(Boolean);
   const ticketsOk = ticketsFilled && ticketsUnique;
-  const newOk = namesOk && ticketsOk;
+  // Flugdauer muss kleiner als die Umlaufzeit des gewählten Fliegers sein.
+  const durErr = chosen && chosen.kind === "new" ? timesError(cycleMinOf(chosen.ac), duration) : null;
+  const newOk = namesOk && ticketsOk && !durErr;
 
   return (
     <Modal onClose={onClose} title="Neue Buchung" wide>
@@ -1681,7 +1685,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
         {!isJoin && (
           <div className="rb-split">
             <div className="rb-field"><label>Flugdauer (min)</label>
-              <input type="number" min="5" value={duration} onChange={(e) => setDuration(Number(e.target.value) || 20)} /></div>
+              <input type="number" min="1" max={chosen ? cycleMinOf(chosen.ac) - 1 : undefined} value={duration} style={durErr ? { borderColor: RED } : undefined}
+                onChange={(e) => setDuration(Math.round(Number(e.target.value)) || 0)} />
+              {durErr && <span className="rb-hint" style={{ color: RED }}>Muss kleiner als die Umlaufzeit von {chosen.ac.reg} sein ({cycleMinOf(chosen.ac)} min).</span>}</div>
             <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
               <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
           </div>
@@ -1701,8 +1707,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
           </button>
         ) : (
           <>
-            <button className="rb-secondary" disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+            <button className="rb-secondary" disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
           </>
         )}
       </div>
@@ -2127,7 +2133,7 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
       <Modal onClose={onClose} title={`${ac.reg} · ${ac.type}`} accent={s.color}>
         <div className="rb-detail-status" style={{ background: s.soft, borderColor: s.color + "55" }}>
           <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
-          <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {ac.cycleMin || 40} min</span>
+          <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {cycleMinOf(ac)} min · Flug {flightMinOf(ac)} min</span>
           {(ac.pilotName || ac.pilotPhone) && <span className="rb-cap">Pilot: {ac.pilotName || "–"}{ac.pilotPhone ? ` · ${ac.pilotPhone}` : ""}</span>}
           {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length && !blocked;
             return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
@@ -2854,7 +2860,7 @@ function GuestStatusSettings({ cfg, onSaveConfig }) {
   );
 }
 
-function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onSetFleetTimes, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
@@ -2922,7 +2928,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           active: a.active || null,
           backlog: Array.isArray(a.backlog) ? a.backlog : [],
           blocks: Array.isArray(a.blocks) ? a.blocks : [],
-          cycleMin: a.cycleMin || 40, cycleStartTs: a.cycleStartTs || null,
+          cycleMin: a.cycleMin || 40, flightMin: flightMinOf(a), cycleStartTs: a.cycleStartTs || null,
           flights: a.flights || 0, guestsFlown: a.guestsFlown || 0, childrenFlown: a.childrenFlown || 0, flightLog: Array.isArray(a.flightLog) ? a.flightLog : [],
           example: !!a.example, wb: a.wb || {},
           ...(a.color ? { color: a.color } : {}),
@@ -2938,7 +2944,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
 
   const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
   const create = () => {
-    const ac = { id: uid(), reg: "D-", type: "Neuer Typ", status: "frei", active: null, backlog: [], example: false, cycleMin: 40, cycleStartTs: null, blocks: [],
+    const ac = { id: uid(), reg: "D-", type: "Neuer Typ", status: "frei", active: null, backlog: [], example: false, cycleMin: 40, flightMin: DEFAULT_FLIGHT_MIN, cycleStartTs: null, blocks: [],
       flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [],
       wb: { mtow: 1000, emptyW: 700, emptyArm: 1.0, pilotW: 85, pilotArm: 0.95, fuelW: 45, fuelArm: 1.15, seats: [seat("Vorne re", 0.95)], cgFwd: 0.85, cgAft: 1.20, unit: "m" } };
     onCreateAircraft(ac); setEditId(ac.id);
@@ -3016,6 +3022,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
       <div className="rb-cfg-block">
       <h4 style={{ margin: "0 0 10px" }}>Flotte</h4>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
+      {isAdmin && fleet.length > 0 && <FleetTimes fleet={fleet} onApply={onSetFleetTimes} />}
       <div className="rb-fleet-list">
         {fleet.map((a) => {
           const ok = wbComplete(a.wb);
@@ -3109,6 +3116,39 @@ const wbDraft = (ac) => {
   return { ...d, wb: { ...wb, seats: Array.isArray(wb.seats) ? wb.seats : [] } };
 };
 
+/* Umlaufzeit und Flugdauer für alle Flieger auf einmal setzen (Admin).
+   Einzelne Flieger lassen sich danach im W&B-Editor wieder abweichend
+   einstellen. Vorbelegt mit den Werten des ersten Fliegers. */
+function FleetTimes({ fleet, onApply }) {
+  const [cycle, setCycle] = useState(() => String(cycleMinOf(fleet[0])));
+  const [flight, setFlight] = useState(() => String(flightMinOf(fleet[0])));
+  const [done, setDone] = useState(false);
+  const err = timesError(Number(cycle), Number(flight));
+  const same = fleet.every((a) => cycleMinOf(a) === Number(cycle) && flightMinOf(a) === Number(flight));
+  const apply = () => {
+    if (err) return;
+    if (!confirm(`Umlaufzeit ${cycle} min und Flugdauer ${flight} min für alle ${fleet.length} Flieger übernehmen? Laufende Slots werden neu berechnet.`)) return;
+    onApply(Number(cycle), Number(flight)); setDone(true);
+  };
+  return (
+    <div className="rb-fleet-times">
+      <div className="rb-section-h" style={{ marginTop: 0 }}><Clock size={14} /> Für alle Flieger</div>
+      <div className="rb-split" style={{ alignItems: "flex-end" }}>
+        <div className="rb-field"><label>Umlaufzeit / Slot (min)</label>
+          <input type="number" min="5" max="600" value={cycle} onChange={(e) => { setCycle(e.target.value); setDone(false); }} /></div>
+        <div className="rb-field"><label>Geplante Flugdauer (min)</label>
+          <input type="number" min="1" value={flight} style={err ? { borderColor: RED } : undefined} onChange={(e) => { setFlight(e.target.value); setDone(false); }} /></div>
+        <div className="rb-field" style={{ flex: "0 0 auto" }}>
+          <button className="rb-secondary" disabled={!!err || same} title={err || (same ? "Alle Flieger haben schon diese Werte" : "")} onClick={apply}><Check size={15} /> Auf alle anwenden</button>
+        </div>
+      </div>
+      {err ? <p className="rb-hint" style={{ color: RED, margin: "2px 0 0" }}>{err}</p>
+        : done && same ? <p className="rb-hint" style={{ color: STATUS.frei.color, margin: "2px 0 0" }}><Check size={12} /> Für alle Flieger übernommen.</p>
+        : <p className="rb-hint" style={{ margin: "2px 0 0" }}>Die Flugdauer muss kleiner als die Umlaufzeit sein. Einzelne Flieger danach bei Bedarf im Flieger anpassen.</p>}
+    </div>
+  );
+}
+
 function WBEditor({ ac, readOnly, onCancel, onSave }) {
   const [d, setD] = useState(() => wbDraft(ac));
   const set = (k, v) => setD({ ...d, [k]: v });
@@ -3126,6 +3166,7 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
 
   const useful = Math.round(usefulForGuests(d.wb));
   const ok = wbComplete(norm().wb);
+  const timesErr = timesError(Number(d.cycleMin ?? 40), Number(d.flightMin ?? flightMinOf(d)));
   const unit = d.wb.unit || "m";
 
   return (
@@ -3150,10 +3191,18 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
             ))}
           </div>
         </div>
-        <div className="rb-field" style={{ maxWidth: 220 }}>
-          <label>Umlaufzeit / Slot (min)</label>
-          <input type="number" min="5" value={d.cycleMin ?? 40} disabled={readOnly} onChange={(e) => set("cycleMin", e.target.value)} />
+        <div className="rb-split" style={{ maxWidth: 460 }}>
+          <div className="rb-field">
+            <label>Umlaufzeit / Slot (min)</label>
+            <input type="number" min="5" value={d.cycleMin ?? 40} disabled={readOnly} onChange={(e) => set("cycleMin", e.target.value)} />
+          </div>
+          <div className="rb-field">
+            <label>Geplante Flugdauer (min)</label>
+            <input type="number" min="1" value={d.flightMin ?? flightMinOf(d)} disabled={readOnly} style={timesErr ? { borderColor: RED } : undefined} onChange={(e) => set("flightMin", e.target.value)} />
+          </div>
         </div>
+        {timesErr ? <p className="rb-hint" style={{ color: RED, marginTop: -4 }}>{timesErr}</p>
+          : <p className="rb-hint" style={{ marginTop: -4 }}>Flugdauer = Vorgabe bei der Buchung (dort änderbar). Muss kleiner als die Umlaufzeit sein.</p>}
         <div className="rb-section-h"><Scale size={14} /> Massen & Hebelarme <em>(Arm in {unit})</em></div>
         <div className="rb-grid3">
           <Num label="MTOW (kg)" v={d.wb.mtow} set={(v) => setW("mtow", v)} disabled={readOnly} />
@@ -3191,7 +3240,7 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
       <div className="rb-modal-foot">
         {readOnly && <span className="rb-hint" style={{ marginRight: "auto", alignSelf: "center" }}>Nur Admins können W&B-Werte ändern.</span>}
         <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
-        {!readOnly && <button className="rb-go" onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>}
+        {!readOnly && <button className="rb-go" disabled={!!timesErr} title={timesErr || ""} onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>}
       </div>
     </Modal>
   );
@@ -3635,6 +3684,7 @@ const CSS = `
 .rb-seat-name{flex:1;}
 .rb-seat-arm{width:120px;}
 .rb-fleet-list{display:flex;flex-direction:column;gap:8px;}
+.rb-fleet-times{border:1px solid var(--line, rgba(255,255,255,.08));border-radius:10px;padding:10px 12px;margin:0 0 12px;}
 .rb-fleet-row{display:flex;align-items:center;gap:8px;}
 .rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
 .rb-fleet-main:hover{border-color:var(--txt3);}
