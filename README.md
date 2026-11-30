@@ -460,6 +460,58 @@ Falsche Secrets werden nach 8 Fehlversuchen für 15 Minuten gesperrt.
    (z. B. `402 Guthaben aufgebraucht`).
 4. Erst dann *Auto-SMS nach Regeln* einschalten.
 
+## WhatsApp (Meta Cloud API)
+
+Ergänzt die SMS, ersetzt sie nicht. **Der Gast schreibt zuerst**, z. B. über
+den QR-Code „Per WhatsApp erinnern lassen“ (Einstellungen → SMS → WhatsApp):
+„Ticket 1234“. Airflow verknüpft den Chat mit der Buchung und antwortet mit
+dem Stand. Damit ist das 24-Stunden-Fenster von WhatsApp offen. Darin sind
+Antworten an den Gast nach den meisten Angaben kostenlos.
+
+- **Erinnerungen** laufen über dieselben Regeln wie die Auto-SMS. Hat eine
+  Buchung einen offenen WhatsApp-Chat, geht die Nachricht per WhatsApp raus,
+  sonst wie bisher per SMS (Häkchen „SMS OK“ + Nummer). Jede Regel feuert
+  einmal pro Buchung, egal über welchen Kanal. Der **Testmodus** gilt auch
+  für WhatsApp-Erinnerungen.
+- **Antworten des Bots** auf eine Nachricht des Gastes („Ticket …“, „Status“,
+  „Stopp“) gehen immer raus, auch im Testmodus. Sie erreichen nur, wer selbst
+  geschrieben hat. Antworten enthalten keine Namen, nur Status, Uhrzeit und
+  Kennzeichen.
+- **Datenschutz:** Die WhatsApp-Kennung (= Telefonnummer) liegt in
+  `board.json` unter `waLinks`. Sie wird am Folgetag gelöscht, ebenso bei
+  Tagesabschluss und Zurücksetzen. Im Board erscheint sie nur gekürzt, im
+  Log und Audit gar nicht. Meta ist Auftragsverarbeiter, inklusive Übermittlung
+  in die USA. Das gehört in den Datenschutzhinweis.
+
+### Umgebungsvariablen für WhatsApp
+
+| Variable | Bedeutung |
+|---|---|
+| `WHATSAPP_TOKEN` | Dauerhaftes Token des Systemnutzers (Business-Einstellungen → Systemnutzer). Geheim. |
+| `WHATSAPP_PHONE_NUMBER_ID` | ID der Absendernummer (WhatsApp → API-Setup). Nicht geheim. |
+| `WHATSAPP_APP_SECRET` | App-Geheimcode (App-Einstellungen → Allgemeines). Prüft die Signatur eingehender Nachrichten. Geheim. |
+| `WHATSAPP_VERIFY_TOKEN` | Selbst gewähltes, langes Zufallswort. Wird beim Eintragen des Webhooks bei Meta abgefragt. |
+| `WHATSAPP_API_VERSION` | Optional, Standard `v23.0`. |
+
+Ohne `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` ist WhatsApp aus. Ohne
+die beiden anderen ist der Webhook abgeschaltet (404). Im Start-Log steht
+der Zustand („WhatsApp: …“).
+
+### Webhook bei Meta eintragen
+
+1. Die vier Variablen in konsoleH setzen und die App neu starten.
+2. developers.facebook.com → App → WhatsApp → Konfiguration → Webhook:
+   Callback-URL `https://airflow.akaflieg-freiburg.de/api/whatsapp/webhook`,
+   Verify-Token = `WHATSAPP_VERIFY_TOKEN`.
+3. Unter „Webhook-Felder“ **messages** abonnieren.
+4. Mit einem eingetragenen Testempfänger „Ticket <Nummer einer wartenden
+   Buchung>“ an die Testnummer schicken. Der Bot muss antworten, und an der
+   Buchung erscheint „WhatsApp: … · Chat offen“.
+
+Solange die App bei Meta im Entwicklungsmodus ist, kommen nur Nachrichten der
+eingetragenen Testnummern an. Für echte Gäste muss die App auf **Live** gestellt
+werden (verlangt eine Datenschutz-URL) und eine eigene Nummer eingetragen sein.
+
 ## Daten & Backup
 
 * Der gesamte Stand liegt in **`data/board.json`** und übersteht Neustarts.

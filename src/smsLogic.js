@@ -108,8 +108,11 @@ const delivered = (e) => e && (e.status === "sent" || e.status === "test" || e.s
 
 /* ---- Welche automatischen SMS sind jetzt fällig? ----
    Nur wartende Buchungen (Backlog), nur mit Häkchen „SMS OK" und
-   gültiger Nummer. Jede Regel höchstens einmal pro Buchung (je Modus). */
-export function dueSms(fleet, sms, smsLog, nowMs) {
+   gültiger Nummer – oder mit offenem WhatsApp-Chat (waFor liefert die
+   Chats zu einer Buchung; der Gast hat selbst geschrieben, das ist die
+   Einwilligung). Jede Regel höchstens einmal pro Buchung (je Modus),
+   egal über welchen Kanal. */
+export function dueSms(fleet, sms, smsLog, nowMs, waFor = () => []) {
   if (!sms || !sms.auto) return [];
   const test = !!sms.dryRun;
   const rules = (sms.rules || []).filter((r) => r && r.active && r.id);
@@ -117,23 +120,23 @@ export function dueSms(fleet, sms, smsLog, nowMs) {
   const due = [];
   for (const b of bookingsWithSlots(fleet, nowMs)) {
     if (b.where !== "backlog" || b.slotTs == null) continue;
-    if (!b.g.smsOk) continue;
-    const to = normalizePhone(b.g.phone);
-    if (!to) continue;
+    const wa = waFor(b.g.id) || [];
+    const to = b.g.smsOk ? normalizePhone(b.g.phone) : null;
+    if (!to && !wa.length) continue;
     const log = ((smsLog && smsLog[b.g.id]) || []).filter((e) => !!e.test === test);
     for (const r of rules) {
       if (log.some((e) => e.ruleId === r.id)) continue;           // schon gefeuert
       const x = Math.max(0, Number(r.minutes) || 0);
       if (r.type === "before") {
         if (b.slotTs - nowMs > x * 60000) continue;
-        due.push({ acId: b.ac.id, groupId: b.g.id, rule: r, to, slotTs: b.slotTs,
+        due.push({ acId: b.ac.id, groupId: b.g.id, rule: r, to, wa, slotTs: b.slotTs,
           text: fillTemplate(r.text, templateVars(b.ac, b.g, b.slotTs, nowMs)) });
       } else if (r.type === "shift") {
         const ref = [...log].reverse().find((e) => delivered(e) && e.slotTs != null);
         if (!ref) continue;                                         // noch nichts rausgegangen
         const diff = Math.round(Math.abs(b.slotTs - ref.slotTs) / 60000);
         if (diff <= x) continue;
-        due.push({ acId: b.ac.id, groupId: b.g.id, rule: r, to, slotTs: b.slotTs,
+        due.push({ acId: b.ac.id, groupId: b.g.id, rule: r, to, wa, slotTs: b.slotTs,
           text: fillTemplate(r.text, templateVars(b.ac, b.g, b.slotTs, nowMs, diff)) });
       }
     }

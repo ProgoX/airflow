@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer } from "./boardLogic.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
@@ -297,7 +297,7 @@ function nextFreeForSize(fleet, n, nowMs) {
 const slotLabel = (t, nowMs) => (t == null ? "–" : t - nowMs < 60000 ? "jetzt" : fmtHM(t));
 
 /* SMS-Protokoll, -Einstellungen und Dialog-Öffner – vom Board bereitgestellt. */
-const SmsContext = createContext({ log: {}, cfg: smsConfig(null), status: null, canSend: false, open: () => {} });
+const SmsContext = createContext({ log: {}, wa: {}, cfg: smsConfig(null), status: null, canSend: false, open: () => {} });
 
 /* ---- API helper ---- */
 const apiToken = () => sessionStorage.getItem("rb_token") || "";
@@ -777,6 +777,7 @@ function Board() {
   // SMS: Protokoll und Server-Status kommen mit jeder state-Nachricht.
   const [smsLog, setSmsLog] = useState({});
   const [smsStatus, setSmsStatus] = useState(null);
+  const [waLinks, setWaLinks] = useState({}); // WhatsApp-Chats je Buchung (Nummer gekürzt)
   const [messages, setMessages] = useState({ inbox: [], sent: [] });
   const [showMessages, setShowMessages] = useState(false);
   const [ackBusy, setAckBusy] = useState(false);
@@ -868,6 +869,7 @@ function Board() {
             setFleet(m.fleet);
             if (m.config) setCfg(m.config);
             if (m.smsLog) setSmsLog(m.smsLog);
+            setWaLinks(m.waLinks || {});
             if (m.smsStatus) setSmsStatus(m.smsStatus);
             if (m.messages) setMessages(m.messages);
             if (m.role) {
@@ -988,7 +990,7 @@ function Board() {
   const slotSizes = Array.from({ length: Math.min(Math.max(0, ...fleet.map(capOf)), 6) }, (_, i) => i + 1);
 
   const smsCfg = smsConfig(cfg);
-  const smsCtx = { log: preview === "viewer" ? {} : smsLog, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
+  const smsCtx = { log: preview === "viewer" ? {} : smsLog, wa: preview === "viewer" ? {} : waLinks, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
   const smsTarget = smsFor ? (() => { const a0 = fleet.find((x) => x.id === smsFor.acId); const g0 = a0 && (a0.active && a0.active.id === smsFor.groupId ? a0.active : (a0.backlog || []).find((x) => x.id === smsFor.groupId)); return g0 ? { ac: a0, g: g0 } : null; })() : null;
 
   return (
@@ -2147,27 +2149,45 @@ const smsTagClass = (e) => (e.status === "error" ? "error" : e.test ? "test" : e
 const smsTagText = (e) => (e.status === "error" ? "Fehler" : e.test ? "Test" : `echt · ${SMS_STATUS_LABEL[e.status] || e.status}`);
 const SMS_SAMPLE = (minutes) => ({ name: "Anna Müller", zeit: fmtHM(Date.now() + (Number(minutes) || 10) * 60000), flugzeug: "D-EICC", minuten: Number(minutes) || 10 });
 
+/* Offene WhatsApp-Chats einer Buchung (das 24-h-Fenster läuft im Browser mit ab). */
+const waOpenOf = (ctx, g) => ((ctx.wa && ctx.wa[g.id]) || []).filter((w) => w.open && (!w.untilTs || w.untilTs - 30 * 60000 > Date.now()));
+const chName = (e) => (e && e.channel === "wa" ? "WhatsApp" : "SMS");
+
 function SmsInfo({ ac, g }) {
   const ctx = useContext(SmsContext);
   const log = (ctx.log && ctx.log[g.id]) || [];
-  if (!g.phone && !log.length) return null;
+  const waAll = (ctx.wa && ctx.wa[g.id]) || [];
+  const waOpen = waOpenOf(ctx, g);
+  if (!g.phone && !log.length && !waAll.length) return null;
   const valid = !!normalizePhone(g.phone);
   return (
     <div className="rb-sms-box">
-      <div className="rb-sms-head">
-        <Smartphone size={13} />
-        {g.phone ? <span>{g.phone}{!valid && <em style={{ color: RED }}> (ungültig)</em>}</span> : <span>keine Nummer mehr</span>}
-        {g.phone && <span className="rb-sms-ok" style={{ color: g.smsOk ? STATUS.frei.color : "var(--txt3)" }}>{g.smsOk ? "Auto-SMS OK" : "keine Auto-SMS"}</span>}
-        {ctx.canSend && valid && (
-          <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> SMS senden</button>
-        )}
-      </div>
+      {(g.phone || !waAll.length) && (
+        <div className="rb-sms-head">
+          <Smartphone size={13} />
+          {g.phone ? <span>{g.phone}{!valid && <em style={{ color: RED }}> (ungültig)</em>}</span> : <span>keine Nummer mehr</span>}
+          {g.phone && <span className="rb-sms-ok" style={{ color: g.smsOk ? STATUS.frei.color : "var(--txt3)" }}>{g.smsOk ? "Auto-SMS OK" : "keine Auto-SMS"}</span>}
+          {ctx.canSend && (valid || waOpen.length > 0) && !waAll.length && (
+            <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> SMS senden</button>
+          )}
+        </div>
+      )}
+      {waAll.length > 0 && (
+        <div className="rb-sms-head">
+          <MessageCircle size={13} />
+          <span>WhatsApp: {waAll.map((w) => w.to).join(", ")}</span>
+          <span className="rb-sms-ok" style={{ color: waOpen.length ? STATUS.frei.color : "var(--txt3)" }}>{waOpen.length ? "Chat offen" : "Chat abgelaufen (24 h)"}</span>
+          {ctx.canSend && (valid || waOpen.length > 0) && (
+            <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> Nachricht senden</button>
+          )}
+        </div>
+      )}
       {log.length > 0 && (
         <div className="rb-sms-log">
           {log.map((e) => (
             <div key={e.id} className="rb-sms-entry">
               <div className="rb-sms-entry-h">
-                <span className={"rb-sms-tag " + smsTagClass(e)}>{smsTagText(e)}</span>
+                <span className={"rb-sms-tag " + smsTagClass(e)}>{chName(e)} · {smsTagText(e)}</span>
                 <b>{fmtHM(e.ts)}</b>
                 <span>{e.kind === "manual" ? `manuell${e.by ? ` · ${e.by}` : ""}` : `Regel „${e.ruleName || "?"}"`}</span>
                 {e.parts > 1 && <span>{e.parts} Teile</span>}
@@ -2185,9 +2205,13 @@ function SmsInfo({ ac, g }) {
 function SmsChip({ g }) {
   const ctx = useContext(SmsContext);
   const log = (ctx.log && ctx.log[g.id]) || [];
-  if (!log.length) return g.phone ? <span className="rb-sms-chip" title="Mobilnummer hinterlegt"><Smartphone size={11} /></span> : null;
+  const wa = waOpenOf(ctx, g).length > 0;
+  if (!log.length) {
+    if (wa) return <span className="rb-sms-chip" title="WhatsApp-Chat offen"><MessageCircle size={11} /></span>;
+    return g.phone ? <span className="rb-sms-chip" title="Mobilnummer hinterlegt"><Smartphone size={11} /></span> : null;
+  }
   const last = log[log.length - 1];
-  return <span className={"rb-sms-chip " + smsTagClass(last)} title={`${log.length} SMS · zuletzt ${fmtHM(last.ts)} (${smsTagText(last)})`}><Send size={11} /> {log.length}× SMS{last.test ? " (Test)" : ""}</span>;
+  return <span className={"rb-sms-chip " + smsTagClass(last)} title={`${log.length} Nachricht(en) · zuletzt ${fmtHM(last.ts)} per ${chName(last)} (${smsTagText(last)})`}>{wa ? <MessageCircle size={11} /> : <Send size={11} />} {log.length}× {chName(last)}{last.test ? " (Test)" : ""}</span>;
 }
 
 function SmsPreview({ text, vars }) {
@@ -2221,14 +2245,18 @@ function SmsDialog({ ac, g, onClose }) {
   const now = Date.now();
   const b = findBooking([ac], g.id, now);
   const vars = templateVars(ac, g, b ? b.slotTs : null, now);
-  const blocked = !ctx.cfg.dryRun && ctx.status && !ctx.status.tokenConfigured;
+  const waOpen = waOpenOf(ctx, g);
+  const viaWa = waOpen.length > 0;
+  const ch = viaWa ? "WhatsApp" : "SMS";
+  const blocked = !viaWa && !ctx.cfg.dryRun && ctx.status && !ctx.status.tokenConfigured;
   const pick = (id) => { setTplId(id); const t = templates.find((x) => x.id === id); if (t) setText(t.text); };
   const send = async () => {
     setBusy(true); setResult(null);
     try {
       const r = await apiFetch("/api/sms", { method: "POST", body: { groupId: g.id, text: fillTemplate(text, vars) } });
       const data = await r.json().catch(() => ({}));
-      if (r.ok && data.ok) setResult({ ok: true, msg: data.entry && data.entry.test ? "Im Testmodus protokolliert – es wurde nichts verschickt." : "SMS verschickt." });
+      const sentCh = data.entry ? chName(data.entry) : ch;
+      if (r.ok && data.ok) setResult({ ok: true, msg: data.entry && data.entry.test ? "Im Testmodus protokolliert – es wurde nichts verschickt." : `${sentCh} verschickt.` });
       else setResult({ ok: false, msg: data.error || (data.entry && data.entry.error) || `Fehler ${r.status}` });
     } catch (_) {
       setResult({ ok: false, msg: "Keine Verbindung zum Server." });
@@ -2236,14 +2264,15 @@ function SmsDialog({ ac, g, onClose }) {
     setBusy(false);
   };
   return (
-    <Modal onClose={onClose} title={`SMS an ${groupName(g) || "Gast"}`} accent={ctx.cfg.dryRun ? AMBER : STATUS.frei.color}>
+    <Modal onClose={onClose} title={`${ch} an ${groupName(g) || "Gast"}`} accent={ctx.cfg.dryRun ? AMBER : STATUS.frei.color}>
       <div className="rb-form">
         <div className="rb-empty2" style={{ color: ctx.cfg.dryRun ? AMBER : "var(--txt)" }}>
-          <Smartphone size={14} /> {g.phone} · {ac.reg}
-          {ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand"}
+          {viaWa ? <><MessageCircle size={14} /> WhatsApp {waOpen.map((w) => w.to).join(", ")}</> : <><Smartphone size={14} /> {g.phone}</>} · {ac.reg}
+          {ctx.cfg.dryRun ? ` · Testmodus: nur Protokoll, keine echte ${ch}` : " · echter Versand"}
         </div>
         {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Zugang zum SMS-Dienst fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
-        {!g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
+        {!viaWa && !g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
+        {viaWa && <p className="rb-hint" style={{ margin: 0 }}>Der Gast hat per WhatsApp geschrieben – die Nachricht geht kostenlos in seinen Chat statt als SMS.</p>}
         <div className="rb-field">
           <label>Vorlage</label>
           <select value={tplId} onChange={(e) => pick(e.target.value)}>
@@ -2264,7 +2293,7 @@ function SmsDialog({ ac, g, onClose }) {
       </div>
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>{result && result.ok ? "Schließen" : "Abbrechen"}</button>
-        <button className="rb-go" disabled={busy || blocked || !text.trim()} onClick={send}><Send size={16} /> {busy ? "Sende …" : ctx.cfg.dryRun ? "Test-SMS protokollieren" : "SMS senden"}</button>
+        <button className="rb-go" disabled={busy || blocked || !text.trim()} onClick={send}><Send size={16} /> {busy ? "Sende …" : ctx.cfg.dryRun ? `Test-${ch} protokollieren` : `${ch} senden`}</button>
       </div>
     </Modal>
   );
@@ -2392,7 +2421,8 @@ function SmsSettings({ cfg, onAction }) {
       {edit && edit.kind === "template" && (
         <SmsTemplateEditor key={edit.item.id} template={edit.item} onCancel={() => setEdit(null)} onSave={(template) => { onAction({ type: "saveSmsTemplate", template }); setEdit(null); }} />
       )}
-      <p className="rb-hint">Platzhalter: {SMS_PLACEHOLDERS.join(" ")} · Telefonnummern und SMS-Protokoll werden am Folgetag automatisch gelöscht.</p>
+      <p className="rb-hint">Platzhalter: {SMS_PLACEHOLDERS.join(" ")} · Telefonnummern, WhatsApp-Verknüpfungen und das Protokoll werden am Folgetag automatisch gelöscht.</p>
+      <WhatsAppSettings cfg={cfg} />
     </div>
   );
 }
@@ -2561,6 +2591,79 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   );
 }
 
+/* QR-Schild (A4) über ein unsichtbares iframe drucken. svg kommt aus der
+   qrcode-Bibliothek, alle Texte werden escaped. */
+function printQrSign({ svg, url, cfg, title, lines, urlText }) {
+  if (!svg) return;
+  const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>QR-Schild</title>
+<style>@page{size:A4;margin:15mm}body{font-family:Arial,Helvetica,sans-serif;color:#000;text-align:center;margin:0}
+h1{font-size:44pt;margin:6mm 0 4mm}p{font-size:17pt;margin:0 0 4mm;line-height:1.35}
+.qr{width:120mm;height:120mm;margin:6mm auto}.qr svg{width:100%;height:100%}
+.url{font-family:"Courier New",monospace;font-size:16pt;margin-top:4mm}.ft{margin-top:10mm;font-size:13pt;color:#333}</style></head><body>
+<h1>${esc(title)}</h1>
+<p>${(lines || []).map(esc).join("<br>")}</p>
+<div class="qr">${svg}</div>
+<div class="url">${esc(urlText || url)}</div>
+<div class="ft"><b>${esc(APP_TITLE)}</b>${cfg && cfg.subtitle ? " &middot; " + esc(cfg.subtitle) : ""}</div>
+</body></html>`;
+  const old = document.getElementById("rb-qr-frame");
+  if (old) old.remove();
+  const fr = document.createElement("iframe");
+  fr.id = "rb-qr-frame";
+  fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) {} };
+  fr.srcdoc = html;
+  document.body.appendChild(fr);
+}
+
+/* QR-Code als SVG-Text, qrcode wird erst bei Bedarf geladen. */
+function useQrSvg(text) {
+  const [svg, setSvg] = useState("");
+  useEffect(() => {
+    if (!text) { setSvg(""); return; }
+    let alive = true;
+    import("qrcode")
+      .then((m) => (m.default || m).toString(text, { type: "svg", margin: 1, errorCorrectionLevel: "M" }))
+      .then((x) => { if (alive) setSvg(x); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [text]);
+  return svg;
+}
+
+/* WhatsApp: Status der Einrichtung und QR-Code „Per WhatsApp benachrichtigen“.
+   Der Link öffnet den Chat mit vorausgefülltem „Ticket “ – der Gast ergänzt
+   die Nummer und tippt auf Senden. Erst dann darf der Bot ihm schreiben. */
+function WhatsAppSettings({ cfg }) {
+  const ctx = useContext(SmsContext);
+  const wa = (ctx.status && ctx.status.wa) || {};
+  const link = wa.number ? `https://wa.me/${wa.number}?text=${encodeURIComponent("Ticket ")}` : "";
+  const svg = useQrSvg(link);
+  const nice = wa.number ? "+" + wa.number : "";
+  return (
+    <div style={{ marginTop: 14 }}>
+      <h4 style={{ margin: "0 0 8px", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> WhatsApp</h4>
+      <p className="rb-hint" style={{ marginTop: 0 }}>
+        Versand: <b style={{ color: wa.configured ? STATUS.frei.color : "var(--txt3)" }}>{wa.configured ? "eingerichtet" : "nicht eingerichtet"}</b>
+        {" · "}Empfang (Webhook): <b style={{ color: wa.webhook ? STATUS.frei.color : "var(--txt3)" }}>{wa.webhook ? "aktiv" : "aus"}</b>
+        {nice && <> · Nummer: <b>{nice}</b></>}
+      </p>
+      <p className="rb-hint">Gäste schreiben zuerst (z. B. „Ticket 1234“). Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der Testmodus gilt auch für WhatsApp-Erinnerungen; Antworten auf Nachrichten des Gastes gehen immer raus.</p>
+      {wa.configured && wa.webhook && link && (
+        <div className="rb-guest-status-box">
+          <div className="rb-guest-qr" aria-label="QR-Code zum WhatsApp-Chat" dangerouslySetInnerHTML={{ __html: svg }} />
+          <div className="rb-guest-status-info">
+            <a href={link} target="_blank" rel="noopener noreferrer">wa.me/{wa.number}</a>
+            <button className="rb-secondary" disabled={!svg} onClick={() => printQrSign({ svg, url: link, urlText: `WhatsApp ${nice}`, cfg, title: "Per WhatsApp erinnern lassen",
+              lines: ["QR-Code scannen, Ticketnummer eintippen, senden.", "Wir schreiben Ihnen, kurz bevor Ihr Rundflug startet."] })}><Printer size={15} /> QR-Schild drucken</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* Gäste-Statusseite ein-/ausschalten, Link + QR-Code, QR-Schild drucken.
    qrcode wird erst hier dynamisch geladen – das Board-Bundle bleibt schlank. */
 function GuestStatusSettings({ cfg, onSaveConfig }) {
@@ -2576,29 +2679,8 @@ function GuestStatusSettings({ cfg, onSaveConfig }) {
       .catch(() => {});
     return () => { alive = false; };
   }, [on, url]);
-  const printSign = () => {
-    if (!svg) return;
-    const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-    const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>QR-Schild</title>
-<style>@page{size:A4;margin:15mm}body{font-family:Arial,Helvetica,sans-serif;color:#000;text-align:center;margin:0}
-h1{font-size:44pt;margin:6mm 0 4mm}p{font-size:17pt;margin:0 0 4mm;line-height:1.35}
-.qr{width:120mm;height:120mm;margin:6mm auto}.qr svg{width:100%;height:100%}
-.url{font-family:"Courier New",monospace;font-size:16pt;margin-top:4mm}.ft{margin-top:10mm;font-size:13pt;color:#333}</style></head><body>
-<h1>Wann fliegen Sie?</h1>
-<p>Scannen Sie den QR-Code und geben Sie Ihre Ticketnummer ein.<br>Sie sehen dann live, wann Sie dran sind.</p>
-<div class="qr">${svg}</div>
-<div class="url">${esc(url)}</div>
-<div class="ft"><b>${esc(APP_TITLE)}</b>${cfg && cfg.subtitle ? " &middot; " + esc(cfg.subtitle) : ""}</div>
-</body></html>`;
-    const old = document.getElementById("rb-qr-frame");
-    if (old) old.remove();
-    const fr = document.createElement("iframe");
-    fr.id = "rb-qr-frame";
-    fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-    fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) {} };
-    fr.srcdoc = html;
-    document.body.appendChild(fr);
-  };
+  const printSign = () => printQrSign({ svg, url, cfg, title: "Wann fliegen Sie?",
+    lines: ["Scannen Sie den QR-Code und geben Sie Ihre Ticketnummer ein.", "Sie sehen dann live, wann Sie dran sind."] });
   return (
     <div className="rb-guest-status">
       <label className="rb-kid-check" style={{ marginTop: 8 }}>

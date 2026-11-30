@@ -60,3 +60,18 @@ export function guestStatus(fleet, ticket, nowMs) {
   }
   return { found: false };
 }
+
+/* Wartende oder aktive Buchung zu einer Ticketnummer (für den
+   WhatsApp-Bot: Chat ↔ Buchung verknüpfen). Nur serverseitig genutzt –
+   die IDs gehen nie an Gäste. */
+export function findGroupByTicket(fleet, ticket) {
+  const t = normTicket(ticket);
+  if (!t || !Array.isArray(fleet)) return null;
+  for (const ac of fleet) {
+    if (!ac) continue;
+    if (ac.active && groupHasTicket(ac.active, t)) return { acId: ac.id, groupId: ac.active.id, where: "active" };
+    const g = (ac.backlog || []).find((x) => groupHasTicket(x, t));
+    if (g) return { acId: ac.id, groupId: g.id, where: "backlog" };
+  }
+  return null;
+}
