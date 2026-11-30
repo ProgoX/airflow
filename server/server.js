@@ -968,7 +968,8 @@ app.post("/api/print/:id/reprint", auth, (req, res) => {
    des Gastes gehen auch im SMS-Testmodus raus: Sie liegen im 24-h-Fenster
    (kostenlos) und erreichen nur, wer selbst geschrieben hat. Ins Log und
    Audit kommen weder Nummern noch Texte. */
-const waSeen = new Map();                      // Nachrichten-ID -> Zeit (Meta wiederholt Zustellungen)const waChatLimiter = createLoginLimiter({ max: 20, windowMs: 60 * 60 * 1000, lockMs: 60 * 60 * 1000 });
+const waSeen = new Map();                      // Nachrichten-ID -> Zeit (Meta wiederholt Zustellungen)
+const waChatLimiter = createLoginLimiter({ max: 20, windowMs: 60 * 60 * 1000, lockMs: 60 * 60 * 1000 });
 const waIpLimiter = createLoginLimiter({ max: 30, windowMs: 15 * 60 * 1000, lockMs: 15 * 60 * 1000 });
 
 function seenBefore(id, now) {
