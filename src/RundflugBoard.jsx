@@ -2267,7 +2267,7 @@ const smsTagText = (e) => (e.status === "error" ? "Fehler" : e.test ? "Test" : `
 const SMS_SAMPLE = (minutes) => ({ name: "Anna Müller", zeit: fmtHM(Date.now() + (Number(minutes) || 10) * 60000), flugzeug: "D-EICC", minuten: Number(minutes) || 10 });
 
 /* Offene WhatsApp-Chats einer Buchung (das 24-h-Fenster läuft im Browser mit ab). */
-const waOpenOf = (ctx, g) => ((ctx.wa && ctx.wa[g.id]) || []).filter((w) => w.open && (!w.untilTs || w.untilTs - 30 * 60000 > Date.now()));
+const waOpenOf = (ctx, g) => (ctx.cfg && ctx.cfg.whatsapp === false ? [] : (ctx.wa && ctx.wa[g.id]) || []).filter((w) => w.open && (!w.untilTs || w.untilTs - 30 * 60000 > Date.now()));
 const chName = (e) => (e && e.channel === "wa" ? "WhatsApp" : "SMS");
 
 function SmsInfo({ ac, g }) {
@@ -2385,7 +2385,7 @@ function SmsDialog({ ac, g, onClose }) {
       <div className="rb-form">
         <div className="rb-empty2" style={{ color: ctx.cfg.dryRun ? AMBER : "var(--txt)" }}>
           {viaWa ? <><MessageCircle size={14} /> WhatsApp {waOpen.map((w) => w.to).join(", ")}</> : <><Smartphone size={14} /> {g.phone}</>} · {ac.reg}
-          {ctx.cfg.dryRun ? ` · Testmodus: nur Protokoll, keine echte ${ch}` : " · echter Versand"}
+          {viaWa ? " · kostenlos, echter Versand" : ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand"}
         </div>
         {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Zugang zum SMS-Dienst fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
         {!viaWa && !g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
@@ -2410,7 +2410,7 @@ function SmsDialog({ ac, g, onClose }) {
       </div>
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>{result && result.ok ? "Schließen" : "Abbrechen"}</button>
-        <button className="rb-go" disabled={busy || blocked || !text.trim()} onClick={send}><Send size={16} /> {busy ? "Sende …" : ctx.cfg.dryRun ? `Test-${ch} protokollieren` : `${ch} senden`}</button>
+        <button className="rb-go" disabled={busy || blocked || !text.trim()} onClick={send}><Send size={16} /> {busy ? "Sende …" : !viaWa && ctx.cfg.dryRun ? "Test-SMS protokollieren" : `${ch} senden`}</button>
       </div>
     </Modal>
   );
@@ -2481,10 +2481,12 @@ function SmsSettings({ cfg, onAction }) {
   const describe = (r) => (r.type === "shift" ? `Slot um > ${r.minutes} min verschoben` : `${r.minutes} min vor Slot`);
   return (
     <div className="rb-cfg-block">
-      <h4 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}><Smartphone size={15} /> SMS-Benachrichtigung</h4>
+      <h4 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}><Smartphone size={15} /> Benachrichtigung der Gäste</h4>
+      <p className="rb-hint" style={{ marginTop: 0 }}>Beide Kanäle nutzen die Regeln unten. Hat ein Gast sich per WhatsApp angemeldet, bekommt er die Nachricht dort (kostenlos) – sonst per SMS, falls SMS an ist.</p>
       <div className="rb-sms-flags">
-        <label className="rb-kid-check"><input type="checkbox" checked={!!s.auto} onChange={(e) => onAction({ type: "setSms", patch: { auto: e.target.checked } })} /> Auto-SMS nach Regeln</label>
-        <label className="rb-kid-check"><input type="checkbox" checked={!!s.dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Testmodus (nichts wird verschickt)</label>
+        <label className="rb-kid-check"><input type="checkbox" checked={s.whatsapp !== false} onChange={(e) => onAction({ type: "setSms", patch: { whatsapp: e.target.checked } })} /> <MessageCircle size={13} /> WhatsApp an (Updates an angemeldete Gäste)</label>
+        <label className="rb-kid-check"><input type="checkbox" checked={!!s.auto} onChange={(e) => onAction({ type: "setSms", patch: { auto: e.target.checked } })} /> <Smartphone size={13} /> SMS an (automatisch nach Regeln)</label>
+        <label className="rb-kid-check"><input type="checkbox" checked={!!s.dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Testmodus für SMS (nichts wird verschickt)</label>
       </div>
       <div className="rb-field" style={{ marginTop: 10 }}>
         <label>Absendername (max. 11 Zeichen, nur Buchstaben/Ziffern/Leerzeichen)</label>
@@ -2801,7 +2803,7 @@ function WhatsAppSettings({ cfg }) {
         {" · "}Empfang (Webhook): <b style={{ color: wa.webhook ? STATUS.frei.color : "var(--txt3)" }}>{wa.webhook ? "aktiv" : "aus"}</b>
         {nice && <> · Nummer: <b>{nice}</b></>}
       </p>
-      <p className="rb-hint">Gäste scannen den QR-Code und senden die vorbereitete Startnachricht; der Bot fragt dann nach der Ticketnummer. Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der Testmodus gilt auch für WhatsApp-Erinnerungen; Antworten auf Nachrichten des Gastes gehen immer raus.</p>
+      <p className="rb-hint">Gäste scannen den QR-Code und senden die vorbereitete Startnachricht; der Bot fragt dann nach der Ticketnummer. Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der SMS-Testmodus gilt nicht für WhatsApp. Ist WhatsApp oben ausgeschaltet, meldet der Bot nur „gerade nicht aktiv“.</p>
       {wa.configured && wa.webhook && link && (
         <div className="rb-guest-status-box">
           <div className="rb-guest-qr" aria-label="QR-Code zum WhatsApp-Chat" dangerouslySetInnerHTML={{ __html: svg }} />

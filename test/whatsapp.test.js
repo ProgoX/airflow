@@ -4,7 +4,7 @@ import { createHmac } from "crypto";
 import { parseWebhook, parseCommand, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, linkWa, WA_SAFE_MS, WA_START_TEXT } from "../src/waLogic.js";
 import { findGroupByTicket } from "../src/guestStatus.js";
 import { dueSms } from "../src/smsLogic.js";
-import { DEFAULT_SMS } from "../src/boardLogic.js";
+import { DEFAULT_SMS, DEFAULT_CONFIG, applyConfig } from "../src/boardLogic.js";
 import { sendWhatsApp, validSignature, verifyChallenge } from "../server/whatsapp.js";
 
 const MIN = 60000;
@@ -182,5 +182,51 @@ describe("WhatsApp: Server-Schnittstelle zu Meta", () => {
     } finally {
       for (const [k, v] of [["WHATSAPP_TOKEN", saved.t], ["WHATSAPP_PHONE_NUMBER_ID", saved.p]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     }
+  });
+});
+
+describe("Kanäle getrennt: SMS und WhatsApp einzeln schaltbar", () => {
+  const busy = { status: "luft", active: { id: "a" }, cycleStartTs: NOW - 35 * MIN };
+  const fleet = [AC({ ...busy, backlog: [grp("gw", ["1"])] }),
+    AC({ ...busy, id: "B", reg: "D-EXXX", backlog: [grp("gs", ["2"], { phone: "0171 1234567", smsOk: true })] })];
+  const wa = (gid) => (gid === "gw" ? [WA] : []);
+  const base = { ...DEFAULT_SMS };
+
+  test("Standard: WhatsApp an, SMS aus → nur der WhatsApp-Gast bekommt das Update", () => {
+    assert.equal(base.whatsapp, true);
+    assert.equal(base.auto, false);
+    const due = dueSms(fleet, base, {}, NOW, wa);
+    assert.deepEqual(due.map((d) => d.groupId), ["gw"]);
+    assert.deepEqual(due[0].wa, [WA]);
+  });
+
+  test("SMS an, WhatsApp aus → nur der SMS-Gast", () => {
+    const due = dueSms(fleet, { ...base, auto: true, whatsapp: false }, {}, NOW, wa);
+    assert.deepEqual(due.map((d) => [d.groupId, d.to, d.wa.length]), [["gs", "+491711234567", 0]]);
+  });
+
+  test("beide an → beide; beide aus → keiner", () => {
+    assert.equal(dueSms(fleet, { ...base, auto: true }, {}, NOW, wa).length, 2);
+    assert.equal(dueSms(fleet, { ...base, auto: false, whatsapp: false }, {}, NOW, wa).length, 0);
+  });
+
+  test("SMS-Testmodus gilt nicht für WhatsApp: echter WhatsApp-Vermerk blockiert die Wiederholung", () => {
+    const first = dueSms(fleet, base, {}, NOW, wa);
+    const log = { gw: first.map((d) => ({ ruleId: d.rule.id, channel: "wa", status: "sent", test: false, slotTs: d.slotTs })) };
+    assert.equal(base.dryRun, true);
+    assert.equal(dueSms(fleet, base, log, NOW, wa).length, 0);
+  });
+
+  test("setSms schaltet WhatsApp um", () => {
+    const c = applyConfig(DEFAULT_CONFIG, { type: "setSms", patch: { whatsapp: false } });
+    assert.equal(c.sms.whatsapp, false);
+  });
+
+  test("Bot bei ausgeschaltetem WhatsApp: kein Anmelden, nur Hinweis; Stopp geht trotzdem", () => {
+    const r = handleIncoming({ fleet, waLinks: {}, wa: WA, text: "1", now: NOW, enabled: false });
+    assert.equal(r.event, "disabled");
+    assert.deepEqual(r.waLinks, {});
+    const links = linkWa({}, "gw", WA, "1", NOW);
+    assert.equal(handleIncoming({ fleet, waLinks: links, wa: WA, text: "Stopp", now: NOW, enabled: false }).event, "stop");
   });
 });

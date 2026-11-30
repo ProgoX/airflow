@@ -154,19 +154,22 @@ export const HELP_TEXT = [
   "",
   OPTIONS,
 ].join("\n");
-export const STOP_TEXT = "Alles klar, Sie bekommen von uns keine Nachrichten mehr. Bei Fragen helfen wir gern am Rundflugstand.";
+export const DISABLED_TEXT = "Die Benachrichtigung per WhatsApp ist gerade nicht aktiv. Bitte fragen Sie direkt am Rundflugstand nach, wann Sie dran sind.";
+export const STOP_TEXT ="Alles klar, Sie bekommen von uns keine Nachrichten mehr. Bei Fragen helfen wir gern am Rundflugstand.";
 const LINKED_TAIL = "\n\nWir schreiben Ihnen hier, wenn es losgeht.\n\n" + OPTIONS;
 
 /* ---- Eine eingehende Nachricht beantworten ----
    Reine Funktion: liefert die Antwort und die neuen Verknüpfungen;
    der Server versendet und speichert. */
-export function handleIncoming({ fleet, waLinks, wa, text, now }) {
+export function handleIncoming({ fleet, waLinks, wa, text, now, enabled = true }) {
   let links = touchWa(waLinks, wa, now);
   const cmd = parseCommand(text);
   if (cmd.kind === "stop") {
     const r = unlinkWa(links, wa);
     return { reply: STOP_TEXT, waLinks: r.waLinks, event: "stop" };
   }
+  // WhatsApp in den Einstellungen ausgeschaltet: nichts anmelden, nur Hinweis.
+  if (!enabled) return { reply: DISABLED_TEXT, waLinks: links, event: "disabled" };
   if (cmd.kind === "status") {
     const mine = linksOfWa(links, wa);
     if (!mine.length) return { reply: HELP_TEXT, waLinks: links, event: "status-unlinked" };
