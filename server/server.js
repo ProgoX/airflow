@@ -19,6 +19,7 @@ import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMes
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
+import { makeJob, claimJob, finishJob, reprintJob, pruneJobs } from "../src/printJobs.js";
 import { parseWebhook, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, maskWa } from "../src/waLogic.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
 import { newSecret, verifyTotp, otpauthUri } from "./totp.js";
@@ -344,16 +345,17 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {} };
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [] };
     // Neuformat: { fleet, config, smsLog?, waLinks? } – smsLog/waLinks sind optional
     const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
       return { fleet: raw.fleet, config: cleanConfig({ ...DEFAULT_CONFIG, ...(raw.config || {}) }),
         smsLog: obj(raw.smsLog),
         messages: pruneMessages(raw.messages, Date.now()),
-        waLinks: obj(raw.waLinks) };
+        waLinks: obj(raw.waLinks),
+        printJobs: pruneJobs(Array.isArray(raw.printJobs) ? raw.printJobs : [], Date.now()) };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {} };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [] };
 }
 let state = loadState();
 
@@ -897,6 +899,60 @@ app.all("/api/sms/tick", async (req, res) => {
 });
 
 /* ================================================================== */
+/*  Druckstation: Beladeplan zentral drucken                          */
+/* ================================================================== */
+/* Helfer-Geräte schicken einen Auftrag, die Druckstation (Gerät am
+   Drucker, per WebSocket als printStation angemeldet) übernimmt ihn
+   per claim, druckt und meldet done. Aufträge liegen in board.json,
+   damit nach einem Neustart nichts verloren geht. */
+function printStationOnline() {
+  let on = false;
+  wss.clients.forEach((c) => { if (!on && c._printStation) { const u = socketUser(c); if (u && can(state.config, u.role, "print")) on = true; } });
+  return on;
+}
+const mayPrint = (req, res) => {
+  if (can(state.config, req.user.role, "print")) return true;
+  res.status(403).json({ error: "Nicht erlaubt" });
+  return false;
+};
+const savePrintJobs = (jobs) => { state.printJobs = pruneJobs(jobs, Date.now()); persist(); broadcast(); };
+
+app.post("/api/print", auth, (req, res) => {
+  if (!mayPrint(req, res)) return;
+  const { acId, groupId } = req.body || {};
+  if (typeof acId !== "string" || typeof groupId !== "string") return res.status(400).json({ error: "Flieger und Gruppe erforderlich" });
+  const job = makeJob({ fleet: state.fleet, acId, groupId, by: req.user.username, now: Date.now(), id: randomBytes(8).toString("hex") });
+  if (!job) return res.status(404).json({ error: "Buchung nicht gefunden" });
+  savePrintJobs([...(state.printJobs || []), job]);
+  audit("print_job", { by: req.user.username, id: job.id, acId, groupId });
+  res.json({ ok: true, id: job.id, stationOnline: printStationOnline() });
+});
+app.post("/api/print/:id/claim", auth, (req, res) => {
+  if (!mayPrint(req, res)) return;
+  const r = claimJob(state.printJobs, req.params.id, req.user.username, Date.now());
+  if (!r.ok) return res.status(409).json({ error: r.reason });
+  savePrintJobs(r.jobs);
+  res.json({ ok: true });
+});
+app.post("/api/print/:id/done", auth, (req, res) => {
+  if (!mayPrint(req, res)) return;
+  const ok = !req.body || req.body.ok !== false;
+  const r = finishJob(state.printJobs, req.params.id, ok, req.body && typeof req.body.error === "string" ? req.body.error : "", Date.now());
+  if (!r.found) return res.status(404).json({ error: "Auftrag nicht gefunden" });
+  savePrintJobs(r.jobs);
+  audit("print_done", { by: req.user.username, id: req.params.id, ok });
+  res.json({ ok: true });
+});
+app.post("/api/print/:id/reprint", auth, (req, res) => {
+  if (!mayPrint(req, res)) return;
+  const r = reprintJob(state.printJobs, req.params.id, req.user.username, Date.now(), randomBytes(8).toString("hex"));
+  if (!r.job) return res.status(404).json({ error: "Auftrag nicht gefunden" });
+  savePrintJobs(r.jobs);
+  audit("print_job", { by: req.user.username, id: r.job.id, reprintOf: req.params.id });
+  res.json({ ok: true, id: r.job.id });
+});
+
+/* ================================================================== */
 /*  WhatsApp-Bot (Meta Cloud API) – Gast schreibt zuerst              */
 /* ================================================================== */
 /* Ohne WHATSAPP_*-Umgebungsvariablen ist der Webhook abgeschaltet (404).
@@ -904,8 +960,7 @@ app.all("/api/sms/tick", async (req, res) => {
    des Gastes gehen auch im SMS-Testmodus raus: Sie liegen im 24-h-Fenster
    (kostenlos) und erreichen nur, wer selbst geschrieben hat. Ins Log und
    Audit kommen weder Nummern noch Texte. */
-const waSeen = new Map();                      // Nachrichten-ID -> Zeit (Meta wiederholt Zustellungen)
-const waChatLimiter = createLoginLimiter({ max: 20, windowMs: 60 * 60 * 1000, lockMs: 60 * 60 * 1000 });
+const waSeen = new Map();                      // Nachrichten-ID -> Zeit (Meta wiederholt Zustellungen)const waChatLimiter = createLoginLimiter({ max: 20, windowMs: 60 * 60 * 1000, lockMs: 60 * 60 * 1000 });
 const waIpLimiter = createLoginLimiter({ max: 30, windowMs: 15 * 60 * 1000, lockMs: 15 * 60 * 1000 });
 
 function seenBefore(id, now) {
@@ -1039,6 +1094,9 @@ function sendState(ws, u) {
       smsLog: u.role === "viewer" ? {} : state.smsLog, smsStatus: smsStatus(),
       waLinks: u.role === "viewer" ? {} : waLinksForClient(state.waLinks, Date.now()),
       messages: messagesFor(state.messages, u, can(state.config, u.role, "message"), messageUsers(), Date.now()),
+      // Druckaufträge enthalten den Beladeplan (Namen, Gewichte) – nur für Rollen mit Druckrecht.
+      printJobs: can(state.config, u.role, "print") ? state.printJobs : [],
+      printStationOnline: printStationOnline(),
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
@@ -1089,7 +1147,11 @@ wss.on("connection", (ws) => {
   let authed = false, token = "";
   // Token nicht mehr in der URL – Client schickt {type:"auth", token} als erste Nachricht.
   const authTimer = setTimeout(() => { if (!authed) { try { ws.close(); } catch (_) {} } }, 5000);
-  ws.on("close", () => { clearTimeout(authTimer); if (authed) broadcastPresence(); });
+  ws.on("close", () => {
+    clearTimeout(authTimer);
+    if (authed) broadcastPresence();
+    if (ws._printStation) { ws._printStation = false; broadcast(); } // Helfer sehen: Station weg
+  });
 
   ws.on("message", (data) => {
     let m;
@@ -1123,6 +1185,16 @@ wss.on("connection", (ws) => {
       audit("action_denied", { user: u.username, role: u.role, type: m.type, reason: grund });
     };
     if (u.mustChangePassword) return ablehnen("mustChangePassword");
+    // Gerät meldet sich als Druckstation an/ab (keine Board-Aktion).
+    if (m.type === "printStation") {
+      const on = m.on === true && can(state.config, u.role, "print");
+      if (!!ws._printStation !== on) {
+        ws._printStation = on;
+        audit("print_station", { user: u.username, on });
+        broadcast();
+      }
+      return;
+    }
     if (!mayPerform(u.role, m.type)) return ablehnen("forbidden");
     // Inhalt prüfen (Typen/Formen, die die App selbst nie schickt) – siehe checkAction.
     const chk = checkAction(m);
@@ -1150,7 +1222,7 @@ wss.on("connection", (ws) => {
       return ablehnen("error");
     }
     // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
-    if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; state.waLinks = {}; }
+    if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; state.waLinks = {}; state.printJobs = []; }
     persist();
     broadcast();
     let extra = {};

@@ -9,6 +9,10 @@ import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
+import { printModeOf, CLAIM_TIMEOUT_MS } from "./printJobs.js";
+
+/* Merker im Browser: dieses Gerät ist die Druckstation. */
+const STATION_KEY = "rb_print_station";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -782,6 +786,25 @@ function Board() {
   const [showMessages, setShowMessages] = useState(false);
   const [ackBusy, setAckBusy] = useState(false);
   const [smsFor, setSmsFor] = useState(null); // { acId, groupId }
+  // Druckstation: Aufträge vom Server, ob irgendwo eine Station läuft, und ob
+  // DIESES Gerät die Station ist (nur in diesem Browser gemerkt).
+  const [printJobs, setPrintJobs] = useState([]);
+  const [stationOnline, setStationOnline] = useState(false);
+  const [printNote, setPrintNote] = useState(null); // { text, warn?, local? }
+  const [isStation, setIsStation] = useState(() => { try { return localStorage.getItem(STATION_KEY) === "1"; } catch (_) { return false; } });
+  const stationRef = useRef(isStation);
+  useEffect(() => {
+    if (!printNote) return;
+    const t = setTimeout(() => setPrintNote(null), printNote.warn ? 15000 : 5000);
+    return () => clearTimeout(t);
+  }, [printNote]);
+  const setStation = (on) => {
+    stationRef.current = on;
+    setIsStation(on);
+    try { if (on) localStorage.setItem(STATION_KEY, "1"); else localStorage.removeItem(STATION_KEY); } catch (_) {}
+    const ws = wsRef.current;
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "printStation", on }));
+  };
   // Hinweis nach ein paar Sekunden von selbst ausblenden - er darf die
   // Bedienung am Stand nicht blockieren.
   useEffect(() => {
@@ -843,7 +866,7 @@ function Board() {
       const base = import.meta.env?.DEV ? "ws://localhost:3000" : `${proto}://${location.host}`;
       ws = new WebSocket(base);
       wsRef.current = ws;
-      ws.onopen = () => { setConnected(true); ws.send(JSON.stringify({ type: "auth", token })); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
+      ws.onopen = () => { setConnected(true); ws.send(JSON.stringify({ type: "auth", token })); if (stationRef.current) ws.send(JSON.stringify({ type: "printStation", on: true })); queueRef.current.forEach((a) => ws.send(JSON.stringify(a))); queueRef.current = []; };
       ws.onmessage = (e) => {
         try {
           const m = JSON.parse(e.data);
@@ -870,6 +893,8 @@ function Board() {
             if (m.config) setCfg(m.config);
             if (m.smsLog) setSmsLog(m.smsLog);
             setWaLinks(m.waLinks || {});
+            setPrintJobs(Array.isArray(m.printJobs) ? m.printJobs : []);
+            setStationOnline(!!m.printStationOnline);
             if (m.smsStatus) setSmsStatus(m.smsStatus);
             if (m.messages) setMessages(m.messages);
             if (m.role) {
@@ -908,7 +933,78 @@ function Board() {
   const addBacklog = (id, g) => dispatch({ type: "addBacklog", acId: id, group: g });
   const pullToBriefing = (id, gId) => dispatch({ type: "pullToBriefing", acId: id, groupId: gId, ts: Date.now() });
   // Kein Auto-Druck in der Admin-Vorschau: die zugehörige Aktion ist dort gesperrt.
-  const printForBriefing = (ac, group) => { if (!previewRef.current && ac && group) printLoadSheet(ac, group, cfg); };
+  // Modus „Druckstation“: Auftrag an den Server, gedruckt wird am Gerät mit Drucker.
+  const printForBriefing = (ac, group) => {
+    if (previewRef.current || !ac || !group) return;
+    if (printModeOf(cfg) !== "station") { printLoadSheet(ac, group, cfg); return; }
+    const local = () => { setPrintNote(null); printLoadSheet(ac, group, cfg); };
+    // Kurz warten: die Board-Aktion (z. B. „Direkt ins Briefing“) läuft per
+    // WebSocket und muss beim Server angekommen sein, bevor er die Gruppe sucht.
+    const send = async (retry) => {
+      try {
+        const r = await apiFetch("/api/print", { method: "POST", body: { acId: ac.id, groupId: group.id } });
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 404 && retry) return setTimeout(() => send(false), 1500);
+        if (!r.ok) return setPrintNote({ warn: true, text: `Druckauftrag fehlgeschlagen: ${d.error || r.status}`, local });
+        setPrintNote(d.stationOnline
+          ? { text: `Beladeplan ${ac.reg} an die Druckstation geschickt.` }
+          : { warn: true, text: `Keine Druckstation verbunden – der Auftrag wartet, bis sie wieder online ist.`, local });
+      } catch (_) {
+        setPrintNote({ warn: true, text: "Keine Verbindung zum Server – Druckauftrag nicht angekommen.", local });
+      }
+    };
+    setTimeout(() => send(true), 500);
+  };
+
+  /* Druckstation: offene Aufträge nacheinander übernehmen und drucken.
+     Mit Chrome/Edge im Modus --kiosk-printing geht das ohne Druckdialog. */
+  const stationBusy = useRef(false);
+  const stationTried = useRef(new Set());
+  const [stationKick, setStationKick] = useState(0);
+  const stationPrint = isStation && !preview;
+  useEffect(() => {
+    if (!stationPrint || stationBusy.current) return;
+    const now = Date.now();
+    const next = printJobs.find((j) => j && !stationTried.current.has(j.id) && j.ac && j.g
+      && (j.status === "pending" || (j.status === "printing" && now - (j.claimedTs || 0) > CLAIM_TIMEOUT_MS)));
+    if (!next) return;
+    stationBusy.current = true;
+    stationTried.current.add(next.id);
+    (async () => {
+      try {
+        const r = await apiFetch(`/api/print/${encodeURIComponent(next.id)}/claim`, { method: "POST" });
+        if (r.ok) {
+          let ok = true, error = "";
+          try { printLoadSheet(next.ac, next.g, cfg); } catch (e) { ok = false; error = String((e && e.message) || e); }
+          // Druck abwarten, bevor der nächste das Druck-iframe ersetzt.
+          await new Promise((res) => setTimeout(res, 4000));
+          await apiFetch(`/api/print/${encodeURIComponent(next.id)}/done`, { method: "POST", body: { ok, error } });
+        }
+      } catch (_) {
+        stationTried.current.delete(next.id); // Netz weg: später nochmal
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+      stationBusy.current = false;
+      setStationKick((k) => k + 1);
+    })();
+  }, [stationPrint, printJobs, stationKick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Station: Bildschirm wach halten, solange der Tab sichtbar ist.
+  useEffect(() => {
+    if (!stationPrint || !navigator.wakeLock) return;
+    let lock = null, alive = true;
+    const get = () => { if (document.visibilityState === "visible") navigator.wakeLock.request("screen").then((l) => { if (alive) lock = l; else l.release(); }).catch(() => {}); };
+    get();
+    document.addEventListener("visibilitychange", get);
+    return () => { alive = false; document.removeEventListener("visibilitychange", get); try { lock && lock.release(); } catch (_) {} };
+  }, [stationPrint]);
+  const reprint = async (id) => {
+    try {
+      const r = await apiFetch(`/api/print/${encodeURIComponent(id)}/reprint`, { method: "POST" });
+      if (!r.ok) setPrintNote({ warn: true, text: "Nochmal drucken fehlgeschlagen." });
+    } catch (_) { setPrintNote({ warn: true, text: "Keine Verbindung zum Server." }); }
+  };
+
   const pullToBriefingPrint = (id, gId) => {
     const ac = fleet.find((a) => a.id === id);
     const grp = ac ? (gId ? ac.backlog.find((x) => x.id === gId) : ac.backlog[0]) : null;
@@ -1077,6 +1173,12 @@ function Board() {
           {uiRole === "admin" && (
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
+          {perm.print && !preview && (
+            <button className={"rb-icon-btn" + (isStation ? " rb-station-on" : "")} title={isStation ? "Druckstation beenden" : "Dieses Gerät als Druckstation nutzen"}
+              onClick={() => { if (isStation ? confirm("Druckstation auf diesem Gerät beenden?") : confirm("Dieses Gerät als Druckstation nutzen?\n\nBeladepläne der Helfer werden dann hier gedruckt. Den Tab offen und im Vordergrund lassen.")) setStation(!isStation); }}>
+              <Printer size={18} />
+            </button>
+          )}
           <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
           <button className="rb-icon-btn" title="Zwei-Faktor-Anmeldung" onClick={() => setShow2fa(true)}><ShieldCheck size={18} /></button>
           <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
@@ -1094,6 +1196,19 @@ function Board() {
         <div className="rb-rejected" role="status">
           <AlertTriangle size={15} /> {rejected}
           <button className="rb-rejected-x" onClick={() => setRejected(null)} title="Ausblenden"><X size={14} /></button>
+        </div>
+      )}
+      {printNote && (
+        <div className={printNote.warn ? "rb-rejected" : "rb-print-note"} role="status">
+          <Printer size={15} /> {printNote.text}
+          {printNote.local && <button className="rb-mini" onClick={printNote.local}>Hier drucken</button>}
+          <button className="rb-rejected-x" onClick={() => setPrintNote(null)} title="Ausblenden"><X size={14} /></button>
+        </div>
+      )}
+      {stationPrint && <PrintStationPanel jobs={printJobs} onReprint={reprint} onStop={() => { if (confirm("Druckstation auf diesem Gerät beenden?")) setStation(false); }} />}
+      {!isStation && perm.print && printModeOf(cfg) === "station" && !stationOnline && (
+        <div className="rb-rejected" role="status" style={{ opacity: 0.85 }}>
+          <AlertTriangle size={15} /> Druckstation nicht verbunden – Beladepläne warten, bis sie wieder online ist.
         </div>
       )}
 
@@ -2591,6 +2706,41 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   );
 }
 
+/* Leiste auf der Druckstation: Status und die letzten Aufträge. */
+const JOB_STATUS = { pending: ["wartet", "#F5B544"], printing: ["druckt …", "#22D3EE"], done: ["gedruckt", "#2DD46A"], error: ["Fehler", "#F0506E"] };
+function PrintStationPanel({ jobs, onReprint, onStop }) {
+  const [open, setOpen] = useState(false);
+  const list = [...(jobs || [])].reverse();
+  const waiting = list.filter((j) => j.status === "pending" || j.status === "printing").length;
+  const shown = open ? list.slice(0, 20) : list.slice(0, 3);
+  return (
+    <div className="rb-station" role="status">
+      <div className="rb-station-head">
+        <Printer size={15} /> Druckstation aktiv
+        <span style={{ fontWeight: 500, color: "var(--txt2)" }}>· {waiting ? `${waiting} in Arbeit` : "bereit"} · Tab offen und im Vordergrund lassen</span>
+        <button className="rb-mini" onClick={onStop}>Beenden</button>
+      </div>
+      {list.length > 0 && (
+        <div className="rb-station-list">
+          {shown.map((j) => {
+            const [txt, col] = JOB_STATUS[j.status] || [j.status, "var(--txt2)"];
+            return (
+              <div key={j.id} className="rb-station-row">
+                <span style={{ color: col, fontWeight: 700, minWidth: 66 }}>{txt}</span>
+                <b>{fmtHM(j.ts)}</b>
+                <span>{j.reg}{j.label ? ` · ${j.label}` : ""}{j.by ? ` · von ${j.by}` : ""}{j.reprint ? " · nochmal" : ""}</span>
+                {j.error && <span style={{ color: "#F0506E" }}>{j.error}</span>}
+                {(j.status === "done" || j.status === "error") && <button className="rb-mini" onClick={() => onReprint(j.id)}><Printer size={13} /> Nochmal</button>}
+              </div>
+            );
+          })}
+          {list.length > 3 && <button className="rb-mini" style={{ alignSelf: "flex-start" }} onClick={() => setOpen(!open)}>{open ? "Weniger" : `Alle ${Math.min(list.length, 20)} anzeigen`}</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* QR-Schild (A4) über ein unsichtbares iframe drucken. svg kommt aus der
    qrcode-Bibliothek, alle Texte werden escaped. */
 function printQrSign({ svg, url, cfg, title, lines, urlText }) {
@@ -2813,6 +2963,19 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         <label className="rb-kid-check" style={{ marginTop: 10 }}>
           <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
         </label>
+        <div className="rb-field" style={{ marginTop: 8 }}>
+          <label>Beladeplan drucken</label>
+          <select value={cfg?.printMode === "station" ? "station" : "local"} onChange={(e) => onSaveConfig({ printMode: e.target.value })}>
+            <option value="local">auf dem eigenen Gerät (Druckdialog dort)</option>
+            <option value="station">an der Druckstation (Gerät mit Drucker)</option>
+          </select>
+        </div>
+        {cfg?.printMode === "station" && (
+          <p className="rb-hint" style={{ marginTop: 4 }}>
+            Am Gerät mit Drucker oben auf das Drucker-Symbol tippen („Dieses Gerät als Druckstation nutzen“). Ohne Druckdialog druckt es,
+            wenn Chrome oder Edge mit <code>--kiosk-printing</code> gestartet wird (siehe README).
+          </p>
+        )}
         <GuestStatusSettings cfg={cfg} onSaveConfig={onSaveConfig} />
         <div className="rb-field rb-backlog-warn-field" style={{ marginTop: 10 }}>
           <label>Info-Symbol, wenn so viele Gruppen an einem Flieger warten</label>
@@ -3135,6 +3298,16 @@ const CSS = `
 .rb-counter-sep{opacity:.4;}
 .rb-rejected{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:10px;}
 .rb-rejected-x{margin-left:auto;background:transparent;border:none;color:#F0506E;cursor:pointer;display:inline-flex;padding:2px;}
+.rb-print-note{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:#2DD46A;background:rgba(45,212,106,.1);border:1px solid rgba(45,212,106,.35);border-radius:10px;}
+.rb-print-note .rb-rejected-x{color:#2DD46A;}
+.rb-icon-btn.rb-station-on{color:#22D3EE;border-color:#22D3EE;background:rgba(34,211,238,.12);}
+.rb-station{margin:10px 20px 0;padding:10px 14px;border-radius:11px;border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.08);font-size:13px;}
+.rb-station-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;}
+.rb-station-head .rb-mini{margin-left:auto;}
+.rb-station-list{display:flex;flex-direction:column;gap:4px;margin-top:8px;}
+.rb-station-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--txt2);}
+.rb-station-row b{color:var(--txt);}
+.rb-station-row .rb-mini{margin-left:auto;}
 .rb-slotfree{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:var(--font-mono);}
 .rb-slotfree-h{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;opacity:.7;}
 .rb-slotfree-e{white-space:nowrap;}
