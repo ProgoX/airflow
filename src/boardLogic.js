@@ -119,6 +119,7 @@ export const DEFAULT_CONFIG = {
   eventName: "",
   backlogWarn: 3,   // Info-Symbol, sobald so viele Gruppen an einem Flieger warten
   autoPrint: true,
+  printMode: "local", // "local": auf dem eigenen Gerät · "station": an der Druckstation
   guestStatus: false, // öffentliche Gäste-Statusseite (/status) – standardmäßig aus
   sms: DEFAULT_SMS,
   rights: DEFAULT_RIGHTS,
@@ -127,9 +128,10 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 // "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
-export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "guestStatus"];
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "guestStatus", "printMode"];
 export const CONFIG_TEXT_MAX = 120;
 export const configValueOk = (k, v) => (k === "autoPrint" || k === "guestStatus" ? typeof v === "boolean"
+  : k === "printMode" ? v === "local" || v === "station"
   : k === "backlogWarn" ? Number.isInteger(v) && v >= 1 && v <= 50
   : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
 /* Ab wie vielen wartenden Gruppen ein Flieger als „voll“ markiert wird. */

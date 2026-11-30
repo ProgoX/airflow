@@ -460,6 +460,47 @@ Falsche Secrets werden nach 8 Fehlversuchen für 15 Minuten gesperrt.
    (z. B. `402 Guthaben aufgebraucht`).
 4. Erst dann *Auto-SMS nach Regeln* einschalten.
 
+## Druckstation (Beladeplan zentral drucken)
+
+Helfer arbeiten oft am eigenen Handy, das keinen Drucker kennt. Mit der
+Druckstation druckt **ein Gerät am Drucker** die Beladepläne für alle.
+
+1. Einstellungen → Texte → **Beladeplan drucken: „an der Druckstation“**.
+2. Am Laptop mit Drucker in Airflow anmelden (Rolle mit Druckrecht) und oben
+   auf das **Drucker-Symbol** tippen („Dieses Gerät als Druckstation nutzen“).
+   Die Einstellung gilt nur für diesen Browser. Den Tab offen und im
+   Vordergrund lassen, der Bildschirm wird wach gehalten.
+3. „Gäste holen“, „Direkt ins Briefing“ oder „Beladeplan“ auf einem Helfer-Gerät
+   legt einen Auftrag an. Die Station druckt ihn und zeigt die letzten
+   Aufträge mit „Nochmal“-Knopf.
+4. Ist keine Station verbunden, warten die Aufträge und werden gedruckt,
+   sobald sie wieder online ist. Die Helfer sehen einen Hinweis und können zur
+   Not „Hier drucken“ wählen.
+
+Mehrere Stationen oder doppelt geöffnete Tabs drucken nicht doppelt: Ein
+Auftrag wird immer nur von einer Station übernommen.
+
+### Ohne Druckdialog drucken (Chrome/Edge)
+
+Normal fragt der Browser vor jedem Druck nach. Mit dem Startparameter
+`--kiosk-printing` druckt Chrome bzw. Edge sofort auf den **Standarddrucker**.
+Unter Windows eine Verknüpfung anlegen (Rechtsklick auf dem Desktop → Neu →
+Verknüpfung) mit diesem Ziel:
+
+```
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --user-data-dir="%LOCALAPPDATA%\AirflowDruckstation" https://airflow.akaflieg-freiburg.de
+```
+
+Für Edge stattdessen `"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"`.
+Das eigene `--user-data-dir` sorgt dafür, dass der Parameter auch dann greift,
+wenn schon ein anderes Chrome-Fenster offen ist. In den Windows-Einstellungen
+den richtigen Drucker als **Standarddrucker** setzen (und „Windows verwaltet
+Standarddrucker“ ausschalten). Unter macOS:
+`open -na "Google Chrome" --args --kiosk-printing --user-data-dir="$HOME/AirflowDruckstation"`.
+
+Auf iPad/Android gibt es diesen Modus nicht. Dort fragt der Druckdialog
+weiterhin einmal pro Beladeplan.
+
 ## WhatsApp (Meta Cloud API)
 
 Ergänzt die SMS, ersetzt sie nicht. **Der Gast schreibt zuerst**, z. B. über
