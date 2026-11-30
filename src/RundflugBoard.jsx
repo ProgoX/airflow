@@ -1241,7 +1241,7 @@ function Board() {
       )}
 
       {booking && (
-        <BookingModal fleet={fleet} backlogWarn={backlogWarnOf(cfg)} onClose={() => setBooking(false)}
+        <BookingModal fleet={fleet} backlogWarn={backlogWarnOf(cfg)} canStartNow={perm.book && perm.briefing} onClose={() => setBooking(false)}
           onStartNow={(id, g) => {
             startNow(id, g);
             // Die Kasse druckt nicht: den Beladeplan holt die Groundcrew selbst (Detail → „Beladeplan“).
@@ -1416,7 +1416,7 @@ function Stat({ color, value, label, sub }) {
 /* ================================================================== */
 /*  Booking Modal                                                     */
 /* ================================================================== */
-function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, backlogWarn }) {
+function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, backlogWarn, canStartNow = true }) {
   const maxCap = Math.max(1, ...fleet.map(capOf));
   const [guests, setGuests] = useState(1);
   const [label, setLabel] = useState("");
@@ -1707,8 +1707,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
           </button>
         ) : (
           <>
-            <button className="rb-secondary" disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
-            <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>
+            <button className={canStartNow ? "rb-secondary" : "rb-go"} disabled={!chosen || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : ""} onClick={() => onBacklog(chosen.ac.id, makeNewGroup())}><Clock size={16} /> In Backlog ({returnTime})</button>
+            {canStartNow && <button className="rb-go" disabled={!chosen || !chosenFree || !newOk} title={!ticketsUnique ? "Ticketnummer bereits vergeben" : durErr ? durErr : !newOk ? "Ticketnummer und alle Gästenamen sind Pflicht" : (chosen && !chosenFree ? "Flieger nicht frei – nur Backlog" : "")} onClick={() => onStartNow(chosen.ac.id, makeNewGroup())}><ArrowRight size={16} /> Direkt: Briefing</button>}
           </>
         )}
       </div>
