@@ -1088,7 +1088,7 @@ describe("duplicateTickets", () => {
  * ------------------------------------------------------------------ */
 describe("Rechte", () => {
   const BISHER = {
-    addBacklog: ["dispatch", "kasse"], startNow: ["dispatch", "kasse"], addPassenger: ["dispatch", "kasse"],
+    addBacklog: ["dispatch", "kasse"], startNow: ["dispatch"], addPassenger: ["dispatch", "kasse"],
     removePassenger: ["dispatch", "kasse"], removeBacklog: ["dispatch", "kasse"],
     pullToBriefing: ["dispatch", "groundcrew"], board: ["dispatch", "groundcrew"],
     takeoff: ["dispatch", "groundcrew", "spotter"], land: ["dispatch", "groundcrew", "spotter"],
@@ -1098,7 +1098,15 @@ describe("Rechte", () => {
     saveSmsTemplate: ["dispatch"], removeSmsTemplate: ["dispatch"],
   };
 
-  test("Standard entspricht genau den bisher festen Rechten", () => {
+  test("Kasse legt nur ins Backlog – Direkt: Briefing braucht auch das Recht „Gäste holen“", () => {
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "kasse", "addBacklog"), true);
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "kasse", "startNow"), false);
+    assert.equal(mayPerformAction(DEFAULT_CONFIG, "groundcrew", "startNow"), false, "Groundcrew bucht nicht");
+    const cfg = { ...DEFAULT_CONFIG, rights: { ...DEFAULT_RIGHTS, briefing: [...DEFAULT_RIGHTS.briefing, "kasse"] } };
+    assert.equal(mayPerformAction(cfg, "kasse", "startNow"), true, "Admin kann es der Kasse wieder erlauben");
+  });
+
+  test("Standard entspricht den festen Rechten (Kasse ohne Direkt: Briefing)", () => {
     for (const [type, roles] of Object.entries(BISHER)) {
       for (const r of RIGHT_ROLES) assert.equal(mayPerformAction(DEFAULT_CONFIG, r, type), roles.includes(r), `${r} / ${type}`);
     }

@@ -52,8 +52,8 @@ export const DEFAULT_SMS = {
  * ------------------------------------------------------------------ */
 export const RIGHT_ROLES = ["dispatch", "groundcrew", "spotter", "kasse", "viewer"];
 export const CAPABILITIES = [
-  { key: "book",     label: "Buchen & Gäste bearbeiten",   hint: "Neue Buchung, Direkt ins Briefing, dazubuchen, Gäste/Gruppen entfernen" },
-  { key: "briefing", label: "Gäste ins Briefing holen",    hint: "„Gäste holen“, „Briefing →“, „Zurück in Backlog“" },
+  { key: "book",     label: "Buchen & Gäste bearbeiten",   hint: "Neue Buchung ins Backlog, dazubuchen, Gäste/Gruppen entfernen" },
+  { key: "briefing", label: "Gäste ins Briefing holen",    hint: "„Gäste holen“, „Briefing →“, „Zurück in Backlog“ – zusammen mit „Buchen“ auch „Direkt: Briefing“ bei der Buchung" },
   { key: "board",    label: "Geboarded setzen",            hint: "Gäste sitzen im Flieger" },
   { key: "fly",      label: "Start & Landung melden",      hint: "„Gestartet“, „Gelandet“" },
   { key: "aus",      label: "Außer Betrieb setzen",        hint: "Flieger außer / wieder in Betrieb nehmen" },
@@ -105,10 +105,14 @@ export const rightsConfig = (config) => {
   return out;
 };
 export const can = (config, role, cap) => role === "admin" || rightsConfig(config)[cap]?.includes(role) === true;
+/* „Direkt: Briefing“ bei der Buchung bucht UND holt die Gäste ins
+   Briefing – dafür braucht es beide Rechte. Die Kasse (nur „Buchen“)
+   legt damit nur ins Backlog; holen tut die Groundcrew. */
+const EXTRA_CAPS = { startNow: ["briefing"] };
 export function mayPerformAction(config, role, type) {
   if (role === "admin") return ADMIN_ONLY_ACTIONS.includes(type) || type in ACTION_CAP;
   const cap = ACTION_CAP[type];
-  return !!cap && can(config, role, cap);
+  return !!cap && can(config, role, cap) && (EXTRA_CAPS[type] || []).every((c) => can(config, role, c));
 }
 
 /* Der Name der App steht fest und ist nicht über die Einstellungen änderbar. */
