@@ -29,8 +29,9 @@ export const seedFleet = () =>
    ohne bewusstes Umschalten geht nie eine echte SMS raus. Platzhalter
    siehe src/smsLogic.js. */
 export const DEFAULT_SMS = {
-  auto: false,
-  dryRun: true,
+  auto: false,        // SMS: automatisch nach Regeln senden
+  dryRun: true,       // Testmodus – gilt nur für SMS (kostenpflichtig)
+  whatsapp: true,     // WhatsApp: angemeldete Gäste bekommen die Regeln per WhatsApp (kostenlos)
   sender: "Akaflieg",
   rules: [
     { id: "r-vorher-10", name: "10 Min vorher", type: "before", minutes: 10, active: true,
@@ -207,6 +208,7 @@ export function applyConfig(config, a) {
       const patch = {};
       if ("auto" in p) patch.auto = !!p.auto;
       if ("dryRun" in p) patch.dryRun = !!p.dryRun;
+      if ("whatsapp" in p) patch.whatsapp = !!p.whatsapp;
       if ("sender" in p) patch.sender = String(p.sender || "").slice(0, 15);
       return withSms(config, (s) => ({ ...s, ...patch }));
     }

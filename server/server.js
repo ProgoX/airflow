@@ -731,8 +731,9 @@ const smsStatus = () => ({
   wa: { configured: waConfigured(), webhook: waWebhookConfigured(), number: cachedDisplayNumber() },
 });
 
-/* Offene WhatsApp-Chats einer Buchung – nur wenn WhatsApp eingerichtet ist. */
-const waFor = (groupId, now = Date.now()) => (waConfigured() ? openWaIds(state.waLinks, groupId, now) : []);
+/* Offene WhatsApp-Chats einer Buchung – nur wenn WhatsApp eingerichtet UND eingeschaltet ist. */
+const waOn = () => waConfigured() && smsConfig(state.config).whatsapp !== false;
+const waFor = (groupId, now = Date.now()) => (waOn() ? openWaIds(state.waLinks, groupId, now) : []);
 
 function updateSmsEntry(groupId, entryId, patch) {
   const list = state.smsLog[groupId];
@@ -752,7 +753,7 @@ async function deliverSms({ groupId, to, wa = [], text, slotTs, kind, ruleId = n
   const channel = wa.length ? "wa" : "sms";
   const entry = {
     id: randomBytes(6).toString("hex"), ts: Date.now(), kind, ruleId, ruleName, by, channel,
-    text, to: channel === "wa" ? wa.map(maskWa).join(", ") : maskPhone(to), test: !!sms.dryRun, status: "pending", slotTs: slotTs ?? null,
+    text, to: channel === "wa" ? wa.map(maskWa).join(", ") : maskPhone(to), test: channel === "sms" && !!sms.dryRun, status: "pending", slotTs: slotTs ?? null,
   };
   state.smsLog = { ...state.smsLog, [groupId]: [...(state.smsLog[groupId] || []), entry] };
   persistNow();
@@ -760,7 +761,7 @@ async function deliverSms({ groupId, to, wa = [], text, slotTs, kind, ruleId = n
   let r;
   if (channel === "wa") {
     const results = [];
-    for (const id of wa) results.push(await sendWhatsApp({ to: id, text, dryRun: sms.dryRun }));
+    for (const id of wa) results.push(await sendWhatsApp({ to: id, text, dryRun: false }));
     const ok = results.find((x) => x.status !== "error");
     r = ok ? { status: ok.status, parts: 1 } : { status: "error", parts: 1, error: (results[0] && results[0].error) || "WhatsApp-Versand fehlgeschlagen" };
   } else {
@@ -800,7 +801,7 @@ async function runSmsTick(source) {
       audit("wa_purge", { source });
     }
     const sms = smsConfig(state.config);
-    if (!sms.auto) return { due: 0, sent: 0, auto: false };
+    if (!sms.auto && !waOn()) return { due: 0, sent: 0, auto: false };
     // Ohne LOX24-Token im Echtbetrieb nur noch die Buchungen mit WhatsApp-Chat.
     const smsMoeglich = sms.dryRun || tokenConfigured();
     const due = dueSms(state.fleet, sms, state.smsLog, now, (gid) => waFor(gid, now)).filter((d) => d.wa.length || smsMoeglich);
@@ -985,7 +986,7 @@ async function handleWaMessage(m) {
   if (waChatLimiter.blockedSec(m.from)) return;          // Schleifen/Spam: still ignorieren
   waChatLimiter.noteFail(m.from);
   const text = m.type === "text" ? m.text : "";
-  const r = handleIncoming({ fleet: state.fleet, waLinks: state.waLinks, wa: m.from, text, now });
+  const r = handleIncoming({ fleet: state.fleet, waLinks: state.waLinks, wa: m.from, text, now, enabled: smsConfig(state.config).whatsapp !== false });
   if (r.waLinks !== state.waLinks) {
     state.waLinks = r.waLinks;
     persistNow();

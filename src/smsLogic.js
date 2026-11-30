@@ -110,20 +110,27 @@ const delivered = (e) => e && (e.status === "sent" || e.status === "test" || e.s
    Nur wartende Buchungen (Backlog), nur mit Häkchen „SMS OK" und
    gültiger Nummer – oder mit offenem WhatsApp-Chat (waFor liefert die
    Chats zu einer Buchung; der Gast hat selbst geschrieben, das ist die
-   Einwilligung). Jede Regel höchstens einmal pro Buchung (je Modus),
-   egal über welchen Kanal. */
+   Einwilligung). Jede Regel höchstens einmal pro Buchung, egal über
+   welchen Kanal.
+   Kanäle getrennt schaltbar: SMS über sms.auto, WhatsApp über
+   sms.whatsapp (der Aufrufer liefert dann über waFor die offenen Chats).
+   Offener WhatsApp-Chat geht vor, sonst SMS. Der Testmodus gilt nur für
+   SMS – WhatsApp-Vermerke zählen deshalb immer als „schon gefeuert“. */
 export function dueSms(fleet, sms, smsLog, nowMs, waFor = () => []) {
-  if (!sms || !sms.auto) return [];
+  if (!sms) return [];
+  const smsOn = !!sms.auto;
+  const waOn = sms.whatsapp !== false;
+  if (!smsOn && !waOn) return [];
   const test = !!sms.dryRun;
   const rules = (sms.rules || []).filter((r) => r && r.active && r.id);
   if (!rules.length) return [];
   const due = [];
   for (const b of bookingsWithSlots(fleet, nowMs)) {
     if (b.where !== "backlog" || b.slotTs == null) continue;
-    const wa = waFor(b.g.id) || [];
-    const to = b.g.smsOk ? normalizePhone(b.g.phone) : null;
+    const wa = waOn ? (waFor(b.g.id) || []) : [];
+    const to = !wa.length && smsOn && b.g.smsOk ? normalizePhone(b.g.phone) : null;
     if (!to && !wa.length) continue;
-    const log = ((smsLog && smsLog[b.g.id]) || []).filter((e) => !!e.test === test);
+    const log = ((smsLog && smsLog[b.g.id]) || []).filter((e) => e.channel === "wa" || !!e.test === test);
     for (const r of rules) {
       if (log.some((e) => e.ruleId === r.id)) continue;           // schon gefeuert
       const x = Math.max(0, Number(r.minutes) || 0);
