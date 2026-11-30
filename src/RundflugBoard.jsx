@@ -10,6 +10,7 @@ import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 import { printModeOf, CLAIM_TIMEOUT_MS } from "./printJobs.js";
+import { WA_START_TEXT } from "./waLogic.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
@@ -2789,7 +2790,7 @@ function useQrSvg(text) {
 function WhatsAppSettings({ cfg }) {
   const ctx = useContext(SmsContext);
   const wa = (ctx.status && ctx.status.wa) || {};
-  const link = wa.number ? `https://wa.me/${wa.number}?text=${encodeURIComponent("Ticket ")}` : "";
+  const link = wa.number ? `https://wa.me/${wa.number}?text=${encodeURIComponent(WA_START_TEXT)}` : "";
   const svg = useQrSvg(link);
   const nice = wa.number ? "+" + wa.number : "";
   return (
@@ -2800,14 +2801,14 @@ function WhatsAppSettings({ cfg }) {
         {" · "}Empfang (Webhook): <b style={{ color: wa.webhook ? STATUS.frei.color : "var(--txt3)" }}>{wa.webhook ? "aktiv" : "aus"}</b>
         {nice && <> · Nummer: <b>{nice}</b></>}
       </p>
-      <p className="rb-hint">Gäste schreiben zuerst (z. B. „Ticket 1234“). Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der Testmodus gilt auch für WhatsApp-Erinnerungen; Antworten auf Nachrichten des Gastes gehen immer raus.</p>
+      <p className="rb-hint">Gäste scannen den QR-Code und senden die vorbereitete Startnachricht; der Bot fragt dann nach der Ticketnummer. Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der Testmodus gilt auch für WhatsApp-Erinnerungen; Antworten auf Nachrichten des Gastes gehen immer raus.</p>
       {wa.configured && wa.webhook && link && (
         <div className="rb-guest-status-box">
           <div className="rb-guest-qr" aria-label="QR-Code zum WhatsApp-Chat" dangerouslySetInnerHTML={{ __html: svg }} />
           <div className="rb-guest-status-info">
             <a href={link} target="_blank" rel="noopener noreferrer">wa.me/{wa.number}</a>
             <button className="rb-secondary" disabled={!svg} onClick={() => printQrSign({ svg, url: link, urlText: `WhatsApp ${nice}`, cfg, title: "Per WhatsApp erinnern lassen",
-              lines: ["QR-Code scannen, Ticketnummer eintippen, senden.", "Wir schreiben Ihnen, kurz bevor Ihr Rundflug startet."] })}><Printer size={15} /> QR-Schild drucken</button>
+              lines: ["QR-Code scannen und die vorbereitete Nachricht senden.", "Wir fragen dann nach Ihrer Ticketnummer und schreiben Ihnen, kurz bevor Ihr Rundflug startet."] })}><Printer size={15} /> QR-Schild drucken</button>
           </div>
         </div>
       )}
