@@ -300,6 +300,14 @@ export function timesError(cycleMin, flightMin) {
  * Textfeld nie NaN in die W&B-Werte gerät. */
 export const num = (x) => (typeof x === "number" && !isNaN(x) ? x : Number(x) || 0);
 
+/* W&B eines Fliegers vollständig genug zum Rechnen? (Board, Checkliste) */
+export function wbComplete(wb) {
+  return !!wb && num(wb.mtow) > 0 && num(wb.emptyW) > 0 &&
+    Array.isArray(wb.seats) && wb.seats.length >= 1 &&
+    wb.seats.every((s) => s.arm !== "" && s.arm != null && !isNaN(Number(s.arm))) &&
+    num(wb.cgFwd) < num(wb.cgAft);
+}
+
 /* ------------------------------------------------------------------ *
  *  pickEditableAircraft(entwurf) -> Payload für saveAircraft (pure)
  *  Baut aus dem Editor-Entwurf die Aktions-Nutzlast: id + genau die

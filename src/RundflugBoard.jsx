@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
+import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
@@ -224,12 +225,6 @@ function* permIdx(pool, n) {
     const rest = pool.slice(0, i).concat(pool.slice(i + 1));
     for (const t of permIdx(rest, n - 1)) yield [pool[i], ...t];
   }
-}
-function wbComplete(wb) {
-  return !!wb && num(wb.mtow) > 0 && num(wb.emptyW) > 0 &&
-    Array.isArray(wb.seats) && wb.seats.length >= 1 &&
-    wb.seats.every((s) => s.arm !== "" && s.arm != null && !isNaN(Number(s.arm))) &&
-    num(wb.cgFwd) < num(wb.cgAft);
 }
 /* fixedLoad kommt aus boardLogic.js – dieselbe Rechnung wie im Reducer. */
 const usefulForGuests = (wb) => num(wb.mtow) - fixedLoad(wb).w;
@@ -792,6 +787,8 @@ function Board() {
   // DIESES Gerät die Station ist (nur in diesem Browser gemerkt).
   const [printJobs, setPrintJobs] = useState([]);
   const [stationOnline, setStationOnline] = useState(false);
+  const [checklist, setChecklist] = useState(null);
+  const [showChecklist, setShowChecklist] = useState(false);
   const [printNote, setPrintNote] = useState(null); // { text, warn?, local? }
   const [isStation, setIsStation] = useState(() => { try { return localStorage.getItem(STATION_KEY) === "1"; } catch (_) { return false; } });
   const stationRef = useRef(isStation);
@@ -844,6 +841,8 @@ function Board() {
   const perm = {};
   for (const { key } of CAPABILITIES) perm[key] = canDo(cfg, uiRole, key);
   const canSettings = uiRole === "admin" || perm.texts || perm.sms;
+  // Admin-Checkliste: Auto-Punkte live aus dem aktuellen Stand, Häkchen vom Server.
+  const checkEval = isRealAdmin ? evaluateChecklist({ checklist, fleet, config: cfg, smsStatus, stationOnline, now: Date.now() }) : null;
   // Viewer bekommt vom Server einen bereinigten Stand – die Vorschau bereinigt selbst.
   const fleetView = preview === "viewer" ? redactFleetForViewer(fleet) : fleet;
 
@@ -897,6 +896,7 @@ function Board() {
             setWaLinks(m.waLinks || {});
             setPrintJobs(Array.isArray(m.printJobs) ? m.printJobs : []);
             setStationOnline(!!m.printStationOnline);
+            setChecklist(m.checklist || null);
             if (m.smsStatus) setSmsStatus(m.smsStatus);
             if (m.messages) setMessages(m.messages);
             if (m.role) {
@@ -1167,6 +1167,12 @@ function Board() {
           <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
             <roleMeta.Icon size={13} />{username}{preview && <em className="rb-role-chip-as"> · als {roleMeta.label}</em>}
           </span>
+          {isRealAdmin && !preview && checkEval && (
+            <button className={"rb-check-badge" + (checkEval.complete ? " ok" : "")} onClick={() => setShowChecklist(true)}
+              title={checkEval.complete ? "Checkliste für heute erledigt" : "Checkliste für den Veranstaltungstag – noch nicht fertig"}>
+              <ListChecks size={15} /> {checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`}
+            </button>
+          )}
           {perm.message && (
             <button className="rb-icon-btn" title="Nachricht an Helfer" onClick={() => setShowMessages(true)}><Megaphone size={19} /></button>
           )}
@@ -1286,6 +1292,7 @@ function Board() {
           </div>
         );
       })()}
+      {showChecklist && checkEval && <ChecklistModal ev={checkEval} onClose={() => setShowChecklist(false)} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} cfg={cfg} onSetRights={(rights) => dispatch({ type: "setRights", rights })} onClose={() => setShowUsers(false)}
           onChangePassword={(uid, un) => { setShowUsers(false); setChangePwFor({ userId: uid, username: un }); }} />
@@ -3141,6 +3148,52 @@ function FleetTimes({ fleet, onApply }) {
   );
 }
 
+/* Checkliste für den Veranstaltungstag (nur Admin). Auto-Punkte prüft
+   Airflow selbst, Hand-Punkte hakt der Admin ab – gültig für heute. */
+function ChecklistModal({ ev, onClose }) {
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState("");
+  const toggle = async (id, done) => {
+    setBusy(id); setErr("");
+    try {
+      const r = await apiFetch("/api/checklist", { method: "POST", body: { id, done } });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); setErr(d.error || `Fehler ${r.status}`); }
+    } catch (_) { setErr("Keine Verbindung zum Server."); }
+    setBusy(null);
+  };
+  const tag = (k) => (k === "auto" ? "Auto" : k === "hand" ? "Hand" : "Auto + Hand");
+  return (
+    <Modal onClose={onClose} title={`Checkliste Veranstaltungstag · ${ev.done}/${ev.total}`} wide accent={ev.complete ? STATUS.frei.color : AMBER}>
+      <p className="rb-hint" style={{ marginTop: 0 }}>
+        <b>Auto</b> prüft Airflow selbst (live). <b>Hand</b> hakst du ab – die Häkchen gelten nur für heute.
+      </p>
+      {err && <div className="rb-rejected" role="alert"><AlertTriangle size={14} /> {err}</div>}
+      {ev.sections.map((s) => (
+        <div key={s.title} className="rb-cfg-block">
+          <h4 style={{ margin: "0 0 8px" }}>{s.title}</h4>
+          {s.items.map((it) => (
+            <div key={it.id} className={"rb-check-row" + (it.done ? " done" : "")}>
+              <span className="rb-check-ico">{it.done ? <Check size={16} /> : <Circle size={14} />}</span>
+              <div className="rb-check-main">
+                <div>{it.label} <em className="rb-check-tag">{tag(it.kind)}</em></div>
+                {it.kind !== "hand" && !it.autoOk && <div className="rb-check-info bad"><AlertTriangle size={12} /> {it.info || "Noch nicht erfüllt."}</div>}
+                {it.info && (it.kind === "hand" || it.autoOk) && <div className="rb-check-info">{it.info}</div>}
+                {it.manual && <div className="rb-check-info">abgehakt von {it.manual.by} um {fmtHM(it.manual.ts)}</div>}
+              </div>
+              {it.kind !== "auto" && (
+                <label className="rb-kid-check rb-check-box">
+                  <input type="checkbox" checked={!!it.manual} disabled={busy === it.id} onChange={(e) => toggle(it.id, e.target.checked)} /> erledigt
+                </label>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="rb-modal-foot"><button className="rb-go" onClick={onClose}>Fertig</button></div>
+    </Modal>
+  );
+}
+
 function WBEditor({ ac, readOnly, onCancel, onSave }) {
   const [d, setD] = useState(() => wbDraft(ac));
   const set = (k, v) => setD({ ...d, [k]: v });
@@ -3676,6 +3729,17 @@ const CSS = `
 .rb-seat-name{flex:1;}
 .rb-seat-arm{width:120px;}
 .rb-fleet-list{display:flex;flex-direction:column;gap:8px;}
+.rb-check-badge{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:9px;border:1px solid rgba(240,80,110,.5);background:rgba(240,80,110,.12);color:#F0506E;font:600 12.5px var(--font-body, inherit);cursor:pointer;white-space:nowrap;}
+.rb-check-badge.ok{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.12);color:#22C55E;}
+.rb-check-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px solid var(--line);}
+.rb-check-row:first-of-type{border-top:0;}
+.rb-check-ico{flex:0 0 18px;padding-top:2px;color:var(--txt3);}
+.rb-check-row.done .rb-check-ico{color:#22C55E;}
+.rb-check-main{flex:1;min-width:0;font-size:13.5px;}
+.rb-check-tag{font-style:normal;font-size:10.5px;color:var(--txt3);border:1px solid var(--line);border-radius:5px;padding:0 5px;margin-left:4px;white-space:nowrap;}
+.rb-check-info{font-size:12px;color:var(--txt2);margin-top:2px;}
+.rb-check-info.bad{color:#F5B544;}
+.rb-check-box{flex:0 0 auto;margin:0;}
 .rb-fleet-times{border:1px solid var(--line, rgba(255,255,255,.08));border-radius:10px;padding:10px 12px;margin:0 0 12px;}
 .rb-fleet-row{display:flex;align-items:center;gap:8px;}
 .rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
