@@ -21,6 +21,7 @@ import { sendSms, tokenConfigured } from "./sms.js";
 import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
 import { renderPrivacyPage } from "./privacyPage.js";
 import { makeJob, claimJob, finishJob, reprintJob, pruneJobs } from "../src/printJobs.js";
+import { setManual, manualDone, dayKey } from "../src/checklist.js";
 import { parseWebhook, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, maskWa } from "../src/waLogic.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
 import { newSecret, verifyTotp, otpauthUri } from "./totp.js";
@@ -346,7 +347,7 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [] };
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null };
     // Neuformat: { fleet, config, smsLog?, waLinks? } – smsLog/waLinks sind optional
     const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
@@ -354,9 +355,10 @@ function loadState() {
         smsLog: obj(raw.smsLog),
         messages: pruneMessages(raw.messages, Date.now()),
         waLinks: obj(raw.waLinks),
-        printJobs: pruneJobs(Array.isArray(raw.printJobs) ? raw.printJobs : [], Date.now()) };
+        printJobs: pruneJobs(Array.isArray(raw.printJobs) ? raw.printJobs : [], Date.now()),
+        checklist: raw.checklist && typeof raw.checklist === "object" ? raw.checklist : null };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [] };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null };
 }
 let state = loadState();
 
@@ -926,6 +928,18 @@ const mayPrint = (req, res) => {
 };
 const savePrintJobs = (jobs) => { state.printJobs = pruneJobs(jobs, Date.now()); persist(); broadcast(); };
 
+/* Admin-Checkliste für den Veranstaltungstag: nur die Häkchen von Hand
+   liegen auf dem Server, die Auto-Punkte rechnet der Browser live. */
+app.post("/api/checklist", auth, requireAdmin, (req, res) => {
+  const { id, done } = req.body || {};
+  if (typeof id !== "string" || typeof done !== "boolean") return res.status(400).json({ error: "id und done erforderlich" });
+  const next = setManual(state.checklist, id, done, req.user.username, Date.now());
+  if (!next) return res.status(400).json({ error: "Unbekannter Punkt" });
+  state.checklist = next;
+  persist(); broadcast();
+  res.json({ ok: true });
+});
+
 app.post("/api/print", auth, (req, res) => {
   if (!mayPrint(req, res)) return;
   const { acId, groupId } = req.body || {};
@@ -1107,6 +1121,8 @@ function sendState(ws, u) {
       // Druckaufträge enthalten den Beladeplan (Namen, Gewichte) – nur für Rollen mit Druckrecht.
       printJobs: can(state.config, u.role, "print") ? state.printJobs : [],
       printStationOnline: printStationOnline(),
+      // Checkliste nur für den Admin (Häkchen von heute).
+      checklist: u.role === "admin" ? { date: dayKey(Date.now()), done: manualDone(state.checklist, Date.now()) } : null,
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
