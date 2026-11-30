@@ -19,6 +19,7 @@ import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMes
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
+import { renderPrivacyPage } from "./privacyPage.js";
 import { makeJob, claimJob, finishJob, reprintJob, pruneJobs } from "../src/printJobs.js";
 import { parseWebhook, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, maskWa } from "../src/waLogic.js";
 import { passwordError, SAME_PASSWORD_ERROR } from "../src/passwordPolicy.js";
@@ -482,6 +483,13 @@ app.get("/api/guest-status", (req, res) => {
   if (!ticket.trim()) return res.status(400).json({ error: "Ticketnummer fehlt" });
   const now = Date.now();
   res.json({ ...guestStatus(state.fleet, ticket, now), now });
+});
+
+/* Datenschutzseite: öffentlich, fertiges HTML (Meta prüft die URL ohne JS). */
+app.get(/^\/datenschutz\/?$/, (req, res) => {
+  const host = String(req.headers.host || "").replace(/[^a-zA-Z0-9.:\-\[\]]/g, "");
+  res.setHeader("Cache-Control", "no-cache");
+  res.type("html").send(renderPrivacyPage({ config: state.config, origin: `${req.protocol}://${host}`, appTitle: APP_TITLE }));
 });
 
 app.get("/api/branding", (_req, res) => {

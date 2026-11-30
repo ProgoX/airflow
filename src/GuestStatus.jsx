@@ -112,6 +112,7 @@ export default function GuestStatus() {
           </footer>
         </>
       )}
+      <p className="g-privacy"><a href="/datenschutz">Datenschutz</a></p>
     </div>
   );
 }
@@ -203,4 +204,6 @@ html,body{margin:0;background:#F2F5F8;}
 .g-note{margin:12px 2px 0;font-size:14px;color:var(--txt2);}
 .g-foot{margin-top:16px;display:flex;flex-direction:column;gap:10px;font-size:13px;color:var(--txt2);}
 .g-foot-btns{display:flex;gap:10px;flex-wrap:wrap;}
+.g-privacy{text-align:center;margin:24px 0 0;font-size:13px;}
+.g-privacy a{color:var(--txt2);}
 `;

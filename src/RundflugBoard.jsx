@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX } from "./boardLogic.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
@@ -414,6 +414,7 @@ function LoginPage({ onLogin }) {
           {brand.subtitle ? <p style={{ color: "var(--txt2)", fontSize: 13, margin: 0 }}>{brand.subtitle}</p> : null}
           <p className="rb-version">Version {APP_VERSION}</p>
           <button type="button" className="rb-disclaimer-link" onClick={() => setShowDisclaimer(true)}><Info size={12} /> Hinweise &amp; Haftung</button>
+          <a className="rb-disclaimer-link" href="/datenschutz" target="_blank" rel="noopener noreferrer"><ShieldCheck size={12} /> Datenschutz</a>
         </div>
         <form className="rb-login-form" onSubmit={submit}>
           <div className="rb-field">
@@ -2855,9 +2856,13 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
   const [eodExported, setEodExported] = useState(false);
-  const [texts, setTexts] = useState({ subtitle: cfg?.subtitle || "", eventName: cfg?.eventName || "" });
+  const PRIV = ["privacyController", "privacyEmail", "privacySmsProvider"];
+  const [texts, setTexts] = useState(() => ({ subtitle: cfg?.subtitle || "", eventName: cfg?.eventName || "",
+    ...Object.fromEntries(PRIV.map((k) => [k, (cfg && cfg[k]) || ""])) }));
   const [savedTexts, setSavedTexts] = useState(false);
-  const textsDirty = cfg && (texts.subtitle !== cfg.subtitle || (texts.eventName || "") !== (cfg.eventName || ""));
+  const textsDirty = cfg && (texts.subtitle !== cfg.subtitle || (texts.eventName || "") !== (cfg.eventName || "")
+    || PRIV.some((k) => texts[k].trim() !== ((cfg[k]) || "")));
+  const emailOk = !texts.privacyEmail.trim() || configValueOk("privacyEmail", texts.privacyEmail.trim());
   const fileRef = useRef(null);
   const exportFleet = () => downloadFile(`flotte-${todayStr()}.json`, JSON.stringify(fleet, null, 2), "application/json");
   const exportStats = () => {
@@ -2982,9 +2987,25 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           <input type="number" min="1" max="50" value={backlogWarnOf(cfg)}
             onChange={(e) => { const v = Math.round(Number(e.target.value)); if (v >= 1 && v <= 50) onSaveConfig({ backlogWarn: v }); }} />
         </div>
+        <h4 style={{ margin: "16px 0 6px", fontSize: 13 }}>Datenschutzseite</h4>
+        <p className="rb-hint" style={{ marginTop: 0 }}>
+          Öffentlich unter <a href={`${location.origin}/datenschutz`} target="_blank" rel="noopener noreferrer">{location.origin}/datenschutz</a> –
+          diese Adresse bei Meta als Datenschutzrichtlinien-URL eintragen. Text vom Verein prüfen lassen (kein Rechtsrat).
+        </p>
+        <div className="rb-field"><label>Verantwortlicher (Vereinsname, Anschrift – mehrzeilig)</label>
+          <textarea className="rb-comment" rows={3} maxLength={PRIVACY_CONTROLLER_MAX} value={texts.privacyController}
+            onChange={(e) => { setTexts({ ...texts, privacyController: e.target.value }); setSavedTexts(false); }} placeholder={"Akaflieg Freiburg e. V.\nStraße 1\n79100 Freiburg"} /></div>
+        <div className="rb-split">
+          <div className="rb-field"><label>Kontakt-E-Mail für Datenschutz</label>
+            <input value={texts.privacyEmail} style={!emailOk ? { borderColor: RED } : undefined}
+              onChange={(e) => { setTexts({ ...texts, privacyEmail: e.target.value }); setSavedTexts(false); }} placeholder="datenschutz@…" /></div>
+          <div className="rb-field"><label>SMS-Dienstleister (leer = Abschnitt entfällt)</label>
+            <input value={texts.privacySmsProvider} maxLength={CONFIG_TEXT_MAX}
+              onChange={(e) => { setTexts({ ...texts, privacySmsProvider: e.target.value }); setSavedTexts(false); }} placeholder="Name und Sitz des Anbieters" /></div>
+        </div>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
-          {savedTexts && <span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
-          <button className="rb-secondary" disabled={!textsDirty} onClick={() => { onSaveConfig({ subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim() }); setSavedTexts(true); }}>
+          {savedTexts &&<span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
+          <button className="rb-secondary" disabled={!textsDirty || !emailOk} onClick={() => { onSaveConfig({ subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim(), ...Object.fromEntries(PRIV.map((k) => [k, texts[k].trim()])) }); setSavedTexts(true); }}>
             <Check size={15} /> Texte speichern
           </button>
         </div>
