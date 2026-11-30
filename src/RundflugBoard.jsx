@@ -1506,7 +1506,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
       totalKg: Math.round(e.totalW), cg: e.cg,
       mtow: num(ac.wb.mtow), cgFwd: num(ac.wb.cgFwd), cgAft: num(ac.wb.cgAft),
       unit: ac.wb.unit || "m", seating: e.seating,
-      durationMin: flightMinOf(ac), returnTime,   // Flugdauer kommt vom Flieger takeoffTs: undefined,
+      durationMin: flightMinOf(ac), returnTime, takeoffTs: undefined,   // Flugdauer kommt vom Flieger
       ...contact(),
     };
   };
