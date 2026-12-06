@@ -22,6 +22,9 @@ sofort.
 
 Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
 
+**Bei euch einsetzen?** Schritt für Schritt vom Klonen bis zum ersten Flugtag:
+[docs/INSTALLATION.md](docs/INSTALLATION.md)
+
 ---
 
 ## Funktionsumfang
@@ -147,7 +150,7 @@ Standardbelegung (im Betrieb änderbar, siehe unten):
 | **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
 | **groundcrew** | Flugstatus (Briefing → Geboarded → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
 | **spotter**    | nur Flugstatus „Gestartet“ und „Gelandet“ setzen – sonst nichts (kein Briefing, kein Buchen, kein außer Betrieb) |
-| **kasse**      | buchen, Passagiere bearbeiten, Beladeplan drucken, SMS senden – **kein** Flugstatus |
+| **kasse**      | buchen (nur ins Backlog), Passagiere bearbeiten, Beladeplan drucken, SMS senden – **kein** Flugstatus, kein „Direkt: Briefing“ |
 | **viewer**     | nur zusehen |
 
 **Rechte im Betrieb ändern:** Benutzerverwaltung → Reiter **Rechte** (nur Admin).
@@ -512,8 +515,9 @@ Antworten an den Gast nach den meisten Angaben kostenlos.
 - **Erinnerungen** laufen über dieselben Regeln wie die Auto-SMS. Hat eine
   Buchung einen offenen WhatsApp-Chat, geht die Nachricht per WhatsApp raus,
   sonst wie bisher per SMS (Häkchen „SMS OK“ + Nummer). Jede Regel feuert
-  einmal pro Buchung, egal über welchen Kanal. Der **Testmodus** gilt auch
-  für WhatsApp-Erinnerungen.
+  einmal pro Buchung, egal über welchen Kanal. WhatsApp und SMS sind getrennt
+  schaltbar (WhatsApp standardmäßig an). Der **Testmodus** gilt nur für SMS –
+  WhatsApp-Erinnerungen gehen immer echt raus.
 - **Antworten des Bots** auf eine Nachricht des Gastes („Ticket …“, „Status“,
   „Stopp“) gehen immer raus, auch im Testmodus. Sie erreichen nur, wer selbst
   geschrieben hat. Antworten enthalten keine Namen, nur Status, Uhrzeit und
