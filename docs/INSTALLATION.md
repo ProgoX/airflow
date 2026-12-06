@@ -35,7 +35,7 @@ Eine Datenbank braucht ihr nicht – alles liegt in JSON-Dateien unter `data/`.
 Vorher einmal auf dem eigenen Rechner anschauen lohnt sich.
 
 ```bash
-git clone https://github.com/ProgoX/rundflug_dispatch_tool.git airflow
+git clone https://github.com/ProgoX/airflow.git airflow
 cd airflow
 npm install
 npm run build
