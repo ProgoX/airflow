@@ -315,7 +315,8 @@ erwartet einen CommonJS-Einstiegspunkt.
 | ------------- | ------- | --------- |
 | `PORT`        | `3000`  | Port, auf dem der Server lauscht |
 | `AUDIT_RETENTION_DAYS` | `30` | Nach so vielen Tagen werden Einträge aus `data/audit.log` gelöscht |
-| `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. Ohne die Variable hätten auch alle Gäste der Statusseite ein gemeinsames Abfragelimit. |
+| `TRUST_PROXY` | aus     | `1`, wenn ein Proxy davorsteht (Webhosting). Dann kommt die Client-IP aus `X-Forwarded-For` und HTTPS wird über `X-Forwarded-Proto` erkannt. Ohne die Variable hätten auch alle Gäste der Statusseite ein gemeinsames Abfragelimit. Schaltet außerdem die Umleitung HTTP → HTTPS ein. |
+| `FORCE_HTTPS` | an (mit `TRUST_PROXY`) | `0` schaltet die Umleitung HTTP → HTTPS ab – nur nötig, wenn der Proxy selbst kein HTTPS kann |
 | `TZ` | `Europe/Berlin` | Zeitzone für Sperrzeiten, SMS und die Zeiten auf der Gäste-Statusseite (wird gesetzt, falls leer) |
 
 **`TRUST_PROXY=1` gehört auf dem Webhosting gesetzt.** Ohne die Variable
@@ -323,7 +324,8 @@ ignoriert der Server `X-Forwarded-For` – dann sieht er nur die IP des Proxys,
 und das Login-Limit von 8 Fehlversuchen pro 15 Minuten zählt **alle** Nutzer
 auf einen gemeinsamen Zähler: acht Vertipper am Stand sperren dann das ganze
 Board. Außerdem entfällt der HSTS-Header, weil `req.secure` ohne den Header
-`false` bleibt.
+`false` bleibt, und Aufrufe über `http://` werden nicht auf `https://`
+umgeleitet – Passwörter gingen dann im Klartext übers Netz.
 
 Umgekehrt darf sie **nicht** gesetzt sein, wenn der Server direkt erreichbar
 ist (etwa beim lokalen `npm start`): dann könnte jeder `X-Forwarded-For` frei
