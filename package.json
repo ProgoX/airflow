@@ -1,6 +1,7 @@
 {
   "name": "rundflug-board",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "version": "3.0.0",
   "type": "module",
   "description": "Rundflug-Dispatchboard – Pi-Basis-Station mit Live-Sync für Tablets",

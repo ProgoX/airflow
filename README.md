@@ -615,3 +615,16 @@ npm test                # Node-eigener Testrunner, keine Zusatzpakete
 ```
 Automatisiert geprüft werden nur `src/boardLogic.js` und die reinen Helfer
 (Tests unter `test/`). Oberfläche und Server sind Handtest.
+
+## Lizenz
+
+Airflow steht unter der **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+Der Code ist offen einsehbar ("source available") und darf für **nicht
+kommerzielle Zwecke** frei genutzt, verändert und weitergegeben werden.
+Gemeinnützige Vereine und Bildungseinrichtungen dürfen Airflow ausdrücklich
+nutzen, auch wenn sie damit bezahlte Rundflüge abwickeln. **Kommerzielle
+Nutzung ist nicht erlaubt**, also etwa der Verkauf oder das Anbieten als
+Bezahldienst.
+
+Copyright (c) 2026 Silvan Hausmann, Akaflieg Freiburg. Versionen bis
+einschließlich Commit `7087f13` wurden unter der MIT-Lizenz veröffentlicht.
