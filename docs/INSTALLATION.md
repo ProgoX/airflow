@@ -134,7 +134,8 @@ vertretbar), **kein SMS/WhatsApp** und keine Gäste-Statusseite von außen.
 
 | Variable | Wann | Bedeutung |
 |---|---|---|
-| `TRUST_PROXY=1` | hinter Proxy/Hoster | echte Client-IP, HSTS |
+| `TRUST_PROXY=1` | hinter Proxy/Hoster | echte Client-IP, HSTS, Umleitung `http://` → `https://` |
+| `FORCE_HTTPS=0` | nur im Notfall | schaltet die HTTPS-Umleitung ab (z. B. Proxy ohne Zertifikat) |
 | `PORT` | eigener Server | Standard `3000` |
 | `TZ` | optional | Standard `Europe/Berlin` – Zeitzone für Slots, Sperrzeiten, SMS |
 | `AUDIT_RETENTION_DAYS` | optional | Standard 30 |

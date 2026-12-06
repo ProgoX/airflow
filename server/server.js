@@ -7,6 +7,7 @@
  * ================================================================== */
 import express from "express";
 import { WebSocketServer } from "ws";
+import { httpsRedirect, cameOverPlainHttp } from "./httpsRedirect.js";
 import http from "http";
 import fs from "fs";
 import path from "path";
@@ -403,6 +404,19 @@ const app = express();
    Achtung: davon hängt auch req.secure und damit der HSTS-Header ab. */
 const TRUST_PROXY = /^(1|true|yes|on)$/i.test(String(process.env.TRUST_PROXY || ""));
 if (TRUST_PROXY) app.set("trust proxy", 1);
+/* HTTP → HTTPS: hinter dem Proxy jede Anfrage über reines HTTP auf https://
+   umleiten, damit Passwörter und Token nie im Klartext übertragen werden.
+   Logik in server/httpsRedirect.js. An, sobald TRUST_PROXY=1; abschaltbar
+   mit FORCE_HTTPS=0 (nur falls der Proxy selbst kein HTTPS kann). */
+const FORCE_HTTPS = TRUST_PROXY && !/^(0|false|no|off)$/i.test(String(process.env.FORCE_HTTPS || ""));
+if (FORCE_HTTPS) {
+  app.use((req, res, next) => {
+    const r = httpsRedirect({ method: req.method, headers: req.headers, url: req.originalUrl });
+    if (!r) return next();
+    res.setHeader("Cache-Control", "no-store");
+    res.redirect(r.status, r.location);
+  });
+}
 /* Für den WhatsApp-Webhook den rohen Body aufheben: die Signatur von Meta
    wird über die Originalbytes gerechnet, nicht über neu serialisiertes JSON. */
 app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { if (req.originalUrl.startsWith("/api/whatsapp/")) req.rawBody = Buffer.from(buf); } }));
@@ -424,7 +438,7 @@ app.use((req, res, next) => {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src 'self'${host ? ` wss://${host} ws://${host}` : ""}`,
+    `connect-src 'self'${host ? ` wss://${host}${FORCE_HTTPS ? "" : ` ws://${host}`}` : ""}`,
     "frame-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
@@ -1169,7 +1183,9 @@ function broadcastPresence() {
   wss.clients.forEach((c) => { if (c.readyState === 1 && c._user && c._user.role === "admin") c.send(msg); });
 }
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
+  // Live-Verbindung nie unverschlüsselt (ws://) annehmen, wenn HTTPS Pflicht ist.
+  if (FORCE_HTTPS && cameOverPlainHttp(req && req.headers)) { try { ws.close(1008, "https"); } catch (_) {} return; }
   let authed = false, token = "";
   // Token nicht mehr in der URL – Client schickt {type:"auth", token} als erste Nachricht.
   const authTimer = setTimeout(() => { if (!authed) { try { ws.close(); } catch (_) {} } }, 5000);
@@ -1304,6 +1320,7 @@ server.listen(PORT, () => {
     ? `  trust proxy: AN – Client-IP aus X-Forwarded-For, HSTS über X-Forwarded-Proto`
     : `  trust proxy: AUS – X-Forwarded-For wird ignoriert, kein HSTS ohne echtes HTTPS`);
   if (!TRUST_PROXY) console.log(`               Hinter einem Proxy (Webhosting) TRUST_PROXY=1 setzen.`);
+  console.log(FORCE_HTTPS ? `  HTTPS:       Pflicht – HTTP wird auf https:// umgeleitet` : `  HTTPS:       keine Umleitung (nur mit TRUST_PROXY=1)`);
   const sms = smsConfig(state.config);
   console.log(`  SMS (LOX24): ${sms.dryRun ? "Testmodus" : "echter Versand"} · Auto-SMS ${sms.auto ? "AN" : "AUS"} · Token ${tokenConfigured() ? "gesetzt" : "FEHLT (echter Versand deaktiviert)"} · Tick-Endpoint ${SMS_TICK_SECRET ? "aktiv" : "aus"}`);
   console.log(`  WhatsApp:    ${waConfigured() ? "Versand eingerichtet" : "aus (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID fehlen)"} · Webhook ${waWebhookConfigured() ? "aktiv (/api/whatsapp/webhook)" : "aus"}`);
