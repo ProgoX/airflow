@@ -6,8 +6,6 @@ verbundenen Browser (Dispatch, Groundcrew, Kasse, Anzeige) in **Echtzeit**:
 Tippt jemand etwas (Buchung, Start, Landung, Sperrzeit …), sehen es alle
 sofort.
 
-**Live:** https://airflow.akaflieg-freiburg.de
-
 ```
                  ┌───────────────────────────┐
                  │      Node-App (Express)   │
@@ -302,9 +300,9 @@ Die App läuft als **Node.js-Anwendung auf dem Hetzner-Webhosting**, verwaltet
 | Einstellung        | Wert                     |
 | ------------------ | ------------------------ |
 | Startdatei         | `app.cjs`                |
-| Arbeitsverzeichnis | `public_html/airflow`    |
+| Arbeitsverzeichnis | Ordner des Klons (vom Hoster für die Subdomain vorgesehen) |
 | Node-Version       | 24                       |
-| Domain             | `airflow.akaflieg-freiburg.de` |
+| Domain             | eure (Sub-)Domain        |
 | Umgebungsvariable  | `TRUST_PROXY=1`          |
 
 `app.cjs` ist nur ein CommonJS-Wrapper, der den eigentlichen ESM-Server
@@ -341,10 +339,10 @@ trust proxy: AN – Client-IP aus X-Forwarded-For, HSTS über X-Forwarded-Proto
 Nach dem Ausrollen einmal prüfen, dass HSTS wirklich ankommt:
 
 ```bash
-curl -sI https://airflow.akaflieg-freiburg.de | grep -i strict-transport
+curl -sI https://<eure-domain> | grep -i strict-transport
 ```
 
-**Erstinstallation:** Repo nach `~/public_html/airflow` klonen,
+**Erstinstallation:** Repo in das Verzeichnis der Subdomain klonen,
 `npm install && npm run build`, dann in konsoleH unter *Einstellungen →
 Node.js-Konfiguration* der Subdomain die Werte aus der Tabelle eintragen und
 die App aktivieren. SSL in konsoleH einschalten.
@@ -357,7 +355,7 @@ die App aktivieren. SSL in konsoleH einschalten.
 
 1. Per SSH:
    ```bash
-   cd ~/public_html/airflow
+   cd <ordner-des-klons>
    git pull
    npm install        # neue Abhängigkeiten, z. B. qrcode
    npm run build
@@ -442,11 +440,11 @@ Minute den Tick auslöst – er macht dieselbe Prüfung wie das Intervall und we
 die App dabei auf:
 
 ```bash
-curl -fsS -X POST -H "X-SMS-Tick-Secret: <SMS_TICK_SECRET>" https://airflow.akaflieg-freiburg.de/api/sms/tick
+curl -fsS -X POST -H "X-SMS-Tick-Secret: <SMS_TICK_SECRET>" https://<eure-domain>/api/sms/tick
 ```
 
 Kann der Cronjob nur eine URL aufrufen, geht auch
-`https://airflow.akaflieg-freiburg.de/api/sms/tick?secret=<SMS_TICK_SECRET>` –
+`https://<eure-domain>/api/sms/tick?secret=<SMS_TICK_SECRET>` –
 dann steht das Secret allerdings in Server-Logs, deshalb ist der Header
 vorzuziehen. Antwort z. B. `{"ok":true,"due":1,"sent":1,"test":true}`.
 Falsche Secrets werden nach 8 Fehlversuchen für 15 Minuten gesperrt.
@@ -491,7 +489,7 @@ Unter Windows eine Verknüpfung anlegen (Rechtsklick auf dem Desktop → Neu →
 Verknüpfung) mit diesem Ziel:
 
 ```
-"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --user-data-dir="%LOCALAPPDATA%\AirflowDruckstation" https://airflow.akaflieg-freiburg.de
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --user-data-dir="%LOCALAPPDATA%\AirflowDruckstation" https://<eure-domain>
 ```
 
 Für Edge stattdessen `"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"`.
@@ -546,7 +544,7 @@ der Zustand („WhatsApp: …“).
 
 1. Die vier Variablen in konsoleH setzen und die App neu starten.
 2. developers.facebook.com → App → WhatsApp → Konfiguration → Webhook:
-   Callback-URL `https://airflow.akaflieg-freiburg.de/api/whatsapp/webhook`,
+   Callback-URL `https://<eure-domain>/api/whatsapp/webhook`,
    Verify-Token = `WHATSAPP_VERIFY_TOKEN`.
 3. Unter „Webhook-Felder“ **messages** abonnieren.
 4. Mit einem eingetragenen Testempfänger „Ticket <Nummer einer wartenden
