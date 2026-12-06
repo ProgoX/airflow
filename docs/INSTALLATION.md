@@ -62,7 +62,7 @@ starten.
 Geeignet für Hoster mit Passenger/„Node.js-App“-Menü (z. B. Hetzner
 konsoleH ab Webhosting L, Plesk, cPanel „Setup Node.js App“).
 
-1. Per SSH ins Webverzeichnis klonen, z. B. `~/public_html/airflow`.
+1. Per SSH in das Verzeichnis klonen, das euer Hoster für die (Sub-)Domain vorsieht.
 2. `npm install && npm run build`
 3. Im Node.js-Menü des Hosters eintragen:
 
