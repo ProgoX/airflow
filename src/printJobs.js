@@ -27,6 +27,14 @@ const groupLabel = (g) => {
   return String(g.label || g.name || first || "").slice(0, 60);
 };
 
+/* Der Beladeplan braucht keine Handynummer – und die Momentaufnahme darf
+   die Löschung der Nummern am Folgetag nicht überleben. */
+const withoutContact = (g) => {
+  if (!g || typeof g !== "object") return g;
+  const { phone, smsOk, ...rest } = g; // eslint-disable-line no-unused-vars
+  return rest;
+};
+
 export function makeJob({ fleet, acId, groupId, by, now, id }) {
   const hit = findGroup(fleet, acId, groupId);
   if (!hit) return null;
@@ -34,7 +42,7 @@ export function makeJob({ fleet, acId, groupId, by, now, id }) {
   const { backlog, flightLog, active, ...acSnap } = hit.ac; // eslint-disable-line no-unused-vars
   return {
     id, ts: now, by: String(by || ""), acId, groupId, reg: hit.ac.reg || "", label: groupLabel(hit.g),
-    status: "pending", ac: acSnap, g: hit.g,
+    status: "pending", ac: acSnap, g: withoutContact(hit.g),
   };
 }
 
@@ -61,13 +69,15 @@ export function finishJob(jobs, id, ok, error, now) {
 export function reprintJob(jobs, id, by, now, newId) {
   const j = (jobs || []).find((x) => x && x.id === id);
   if (!j) return { jobs, job: null };
-  const job = { ...j, id: newId, ts: now, by: String(by || ""), status: "pending", reprint: true };
+  const job = { ...j, id: newId, ts: now, by: String(by || ""), status: "pending", reprint: true, g: withoutContact(j.g) };
   delete job.claimedBy; delete job.claimedTs; delete job.doneTs; delete job.error;
   return { jobs: [...jobs, job], job };
 }
 
-export function pruneJobs(jobs, now) {
-  const keep = (jobs || []).filter((j) => j && (
+/* cutoffTs (optional): Aufträge von vor dem Stichtag fallen immer weg –
+   so räumt die tägliche Löschung auch ohne neue Druckaufträge auf. */
+export function pruneJobs(jobs, now, cutoffTs = 0) {
+  const keep = (jobs || []).filter((j) => j && (j.ts || 0) >= cutoffTs && (
     j.status === "pending" || j.status === "printing" ? now - (j.ts || 0) < PENDING_KEEP_MS : now - (j.doneTs || j.ts || 0) < DONE_KEEP_MS));
   return keep.slice(-MAX_JOBS);
 }

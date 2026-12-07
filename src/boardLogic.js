@@ -470,11 +470,18 @@ export const blockOk = (b) => isObj(b) && shortStr(b.id, 64) && b.id !== ""
 const GROUP_STR = ["id", "name", "label", "ticket", "comment", "phone", "returnTime", "unit"];
 const GROUP_NUM = ["durationMin", "totalKg", "cg", "mtow", "cgFwd", "cgAft", "pilotW", "createdTs", "briefingTs", "boardedTs", "takeoffTs"];
 const GROUP_LIST = ["passengers", "weights", "seating"];
+/* IDs dienen auf Server und Client als Schlüssel in normalen Objekten
+   (smsLog, waLinks). „__proto__“, „constructor“ & Co. lieferten dort
+   geerbte Werte statt undefined – die Erinnerungen und die Ansichten
+   stürzten ab. */
+export const reservedKey = (k) => typeof k === "string" && k in Object.prototype;
+const optNum = (x) => x == null || Number.isFinite(x);
 /* Welches Feld einer Gruppe passt nicht? null = alles in Ordnung. Nur
    vorhandene Felder werden geprüft – Teil-Gruppen (Dazubuchen) sind ok. */
 export function groupProblem(g) {
   if (!isObj(g)) return "group";
   for (const k of GROUP_STR) if (g[k] != null && !shortStr(g[k], 2000)) return k;
+  if (reservedKey(g.id)) return "id";
   for (const k of GROUP_NUM) if (g[k] != null && !Number.isFinite(g[k])) return k;
   for (const k of GROUP_LIST) if (g[k] != null && !Array.isArray(g[k])) return k;
   if (g.guests != null && !(Number.isInteger(g.guests) && g.guests >= 0 && g.guests <= 99)) return "guests";
@@ -483,6 +490,15 @@ export function groupProblem(g) {
     for (const p of g.passengers) {
       if (!isObj(p)) return "passengers";
       for (const k of ["id", "name", "ticket"]) if (p[k] != null && !shortStr(p[k], 200)) return "passengers";
+      if (!optNum(p.weight) || (p.child != null && typeof p.child !== "boolean")) return "passengers";
+    }
+  }
+  // Listenelemente landen ungeprüft in der Detailansicht jedes Tablets.
+  if (Array.isArray(g.weights) && !g.weights.every(optNum)) return "weights";
+  if (Array.isArray(g.seating)) {
+    for (const s of g.seating) {
+      if (!isObj(s) || (s.seat != null && !shortStr(s.seat, 200)) || !optNum(s.weight)
+        || (s.seatIdx != null && !(Number.isInteger(s.seatIdx) && s.seatIdx >= 0))) return "seating";
     }
   }
   if (g.seatingManual != null && !isObj(g.seatingManual)) return "seatingManual";
@@ -660,11 +676,21 @@ export function applyAction(fleet, a) {
     case "removePassenger":
       // a: { acId, where: 'active'|'backlog', groupId?, group }
       return map(a.acId, (ac) => {
+        // Kennung und Zeitstempel bleiben die der Buchung – die Aktion ändert
+        // nur Gäste. Im Flug ist die Besetzung Geschichte (wie bei setSeating
+        // und moveGroup): sie landet so im Flugprotokoll.
+        const merge = (g) => {
+          const out = { ...g, ...a.group, id: g.id };
+          for (const k of ["createdTs", "briefingTs", "boardedTs", "takeoffTs"]) {
+            if (k in g) out[k] = g[k]; else delete out[k];
+          }
+          return out;
+        };
         if (a.where === "active") {
-          if (!ac.active) return ac;
-          return { ...ac, active: { ...ac.active, ...a.group } };
+          if (!ac.active || ac.status === "luft") return ac;
+          return { ...ac, active: merge(ac.active) };
         }
-        return { ...ac, backlog: (ac.backlog || []).map((g) => g.id === a.groupId ? { ...g, ...a.group } : g) };
+        return { ...ac, backlog: (ac.backlog || []).map((g) => g && g.id === a.groupId ? merge(g) : g) };
       });
     /* ---- Move group across aircraft ---- */
     case "moveGroup": {

@@ -99,7 +99,7 @@ export const linksOfWa = (waLinks, wa) =>
 
 /* Chats, an die wir jetzt noch frei schreiben dürfen. */
 export const openWaIds = (waLinks, groupId, now) =>
-  ((waLinks && waLinks[groupId]) || []).filter((e) => e && isWaId(e.wa) && now - (e.lastInTs || 0) < WA_SAFE_MS).map((e) => e.wa);
+  ((waLinks && Object.prototype.hasOwnProperty.call(waLinks, groupId) && Array.isArray(waLinks[groupId]) && waLinks[groupId]) || []).filter((e) => e && isWaId(e.wa) && now - (e.lastInTs || 0) < WA_SAFE_MS).map((e) => e.wa);
 
 /* Für das Board: Nummer nur gekürzt, plus ob das Fenster noch offen ist. */
 export function waLinksForClient(waLinks, now) {
