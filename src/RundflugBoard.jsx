@@ -648,7 +648,7 @@ function TwoFactorModal({ onClose }) {
   };
   const start = async () => { const d = await call("/api/2fa/setup", { password: pw }); if (d) { setSetup(d); setPw(""); } };
   const enable = async () => { const d = await call("/api/2fa/enable", { code }); if (d) { setEnabled(true); setSetup(null); setCode(""); setMsg({ ok: true, text: "Zwei-Faktor ist eingeschaltet. Ab der nächsten Anmeldung brauchst du den Code." }); } };
-  const disable = async () => { const d = await call("/api/2fa/disable", { password: pw }); if (d) { setEnabled(false); setPw(""); setMsg({ ok: true, text: "Zwei-Faktor ist ausgeschaltet." }); } };
+  const disable = async () => { const d = await call("/api/2fa/disable", { password: pw, code }); if (d) { setEnabled(false); setPw(""); setCode(""); setMsg({ ok: true, text: "Zwei-Faktor ist ausgeschaltet." }); } };
   const grouped = setup ? setup.secret.match(/.{1,4}/g).join(" ") : "";
   return (
     <Modal onClose={onClose} title="Zwei-Faktor-Anmeldung" accent="#2DD46A">
@@ -677,9 +677,11 @@ function TwoFactorModal({ onClose }) {
         {enabled === true && (
           <>
             <div className="rb-empty2" style={{ color: "#2DD46A" }}><ShieldCheck size={14} /> Zwei-Faktor ist eingeschaltet.</div>
-            <p className="rb-hint" style={{ margin: 0 }}>Ausschalten nur mit deinem Passwort. Handy verloren? Der Admin kann den zweiten Faktor in der Benutzerverwaltung abschalten.</p>
+            <p className="rb-hint" style={{ margin: 0 }}>Ausschalten nur mit deinem Passwort und einem aktuellen Code. Handy verloren? Der Admin kann den zweiten Faktor in der Benutzerverwaltung abschalten.</p>
             <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passwort zur Bestätigung" />
-            <button className="rb-ghost" disabled={busy || !pw} onClick={disable}>Zwei-Faktor ausschalten</button>
+            <input inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code}
+              onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ""))} placeholder="6-stelliger Code" />
+            <button className="rb-ghost" disabled={busy || !pw || code.replace(/\s/g, "").length !== 6} onClick={disable}>Zwei-Faktor ausschalten</button>
           </>
         )}
         {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: "#2DD46A" } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
@@ -2142,7 +2144,7 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
           <h4>Aktiver Flug</h4>
           {a ? (
             <div className="rb-active-card">
-              <GroupRow g={a} isActive={true} canEditPassengers={perm.book}
+              <GroupRow g={a} isActive={true} canEditPassengers={perm.book && ac.status !== "luft"}
                 ac={ac} perm={perm}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
                 onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />

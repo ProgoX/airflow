@@ -38,6 +38,13 @@ const DIST = path.join(ROOT, "dist");
 const DATA = path.join(ROOT, "data", "board.json");
 const USERS_FILE = path.join(ROOT, "data", "users.json");
 const AUDIT_FILE = path.join(ROOT, "data", "audit.log");
+/* Felder aus Client-Nachrichten gekürzt ins Audit-Log (keine 500-KB-Zeilen). */
+const clip = (v, n = 64) => (v == null ? v : String(typeof v === "string" ? v : JSON.stringify(v)).slice(0, n));
+/* WebSocket: höchstens so viele Nachrichten pro Verbindung und Zeitfenster. */
+const WS_WINDOW_MS = 10 * 1000;
+const WS_MAX_PER_WINDOW = 100;
+const WS_CLOSE_AFTER = 300;
+
 function audit(event, info = {}) {
   try {
     fs.mkdirSync(path.dirname(AUDIT_FILE), { recursive: true });
@@ -461,6 +468,25 @@ const accountKey = (name) => String(name || "").trim().toLowerCase().slice(0, 64
 const loginBlockedSec = (ip, name) => Math.max(limiter.blockedSec(ip), accountLimiter.blockedSec(accountKey(name)));
 const noteLoginFail = (ip, name) => { limiter.noteFail(ip); accountLimiter.noteFail(accountKey(name)); };
 
+/* Passwort (und ggf. Code) erneut prüfen – beim Passwortwechsel und bei
+   2FA. Fehlversuche zählen wie beim Login, sonst wäre das ein Weg, mit
+   einem offenen Tablet das Passwort beliebig oft zu raten. */
+function recheckPassword(req, res, u, password, event) {
+  const ip = req.ip || "?";
+  const wait = loginBlockedSec(ip, u.username);
+  if (wait) {
+    res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
+    return false;
+  }
+  if (typeof password !== "string" || !password || !verifyPwd(password, u.passwordHash)) {
+    noteLoginFail(ip, u.username);
+    audit(event, { user: u.username, ip });
+    res.status(403).json({ error: "Passwort falsch" });
+    return false;
+  }
+  return true;
+}
+
 // Auth-Middleware: erwartet "Authorization: Bearer <token>"
 function auth(req, res, next) {
   const h = req.headers.authorization || "";
@@ -605,10 +631,7 @@ app.post("/api/2fa/setup", auth, (req, res) => {
   // Passwort erneut abfragen: sonst könnte, wer nur einen offenen Tab/Token hat,
   // einen eigenen zweiten Faktor einrichten und den Besitzer aussperren.
   const { password } = req.body || {};
-  if (typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
-    audit("2fa_setup_fail", { user: u.username, ip: req.ip });
-    return res.status(403).json({ error: "Passwort falsch" });
-  }
+  if (!recheckPassword(req, res, u, password, "2fa_setup_fail")) return;
   u.totpPending = newSecret();
   saveUsers(users);
   res.json({ secret: u.totpPending, uri: otpauthUri(u.totpPending, u.username) });
@@ -628,10 +651,17 @@ app.post("/api/2fa/enable", auth, (req, res) => {
 
 app.post("/api/2fa/disable", auth, (req, res) => {
   const u = req.user;
-  const { password } = req.body || {};
+  const { password, code } = req.body || {};
   if (!u.totpEnabled) return res.json({ ok: true });
-  if (typeof password !== "string" || !verifyPwd(password, u.passwordHash)) {
-    return res.status(403).json({ error: "Passwort falsch" });
+  if (!recheckPassword(req, res, u, password, "2fa_disable_fail")) return;
+  // Ausschalten nur mit Passwort UND aktuellem Code – sonst genügte ein
+  // erratenes Passwort, um das Konto auf einen Faktor herunterzustufen.
+  // Handy verloren? Dann schaltet der Admin ab.
+  const k = verifyTotp(u.totpSecret, code, Date.now(), u.totpLast ?? -1);
+  if (k == null) {
+    noteLoginFail(req.ip || "?", u.username);
+    audit("2fa_disable_fail", { user: u.username, ip: req.ip, reason: "code" });
+    return res.status(403).json({ error: "Code falsch oder abgelaufen" });
   }
   delete u.totpSecret; delete u.totpLast; delete u.totpPending; u.totpEnabled = false;
   saveUsers(users);
@@ -697,7 +727,10 @@ app.put("/api/users/:id/password", auth, (req, res) => {
     if (typeof currentPassword !== "string" || !currentPassword) {
       return res.status(400).json({ error: "Aktuelles Passwort erforderlich" });
     }
+    const wait = loginBlockedSec(req.ip || "?", u.username);
+    if (wait) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(wait / 60)} Min. erneut versuchen.` });
     if (!verifyPwd(currentPassword, u.passwordHash)) {
+      noteLoginFail(req.ip || "?", u.username);
       audit("user_password_fail", { by: req.user.username, target: u.username, ip: req.ip });
       return res.status(403).json({ error: "Aktuelles Passwort falsch" });
     }
@@ -808,6 +841,13 @@ async function runSmsTick(source) {
       persistNow();
       broadcast();
       audit("sms_purge", { source });
+    }
+    const jobsLeft = pruneJobs(state.printJobs, now, startOfDay(now));
+    if (jobsLeft.length !== (state.printJobs || []).length) {
+      state.printJobs = jobsLeft;
+      persistNow();
+      broadcast();
+      audit("print_purge", { source });
     }
     const waPurged = purgeWaLinks(state.waLinks, startOfDay(now));
     if (waPurged.changed) {
@@ -1036,8 +1076,11 @@ app.get("/api/whatsapp/webhook", (req, res) => {
 app.post("/api/whatsapp/webhook", (req, res) => {
   if (!waWebhookConfigured()) return res.status(404).json({ error: "WhatsApp nicht eingerichtet" });
   const ip = req.ip || "?";
-  if (waIpLimiter.blockedSec(ip)) return res.status(429).json({ error: "zu viele Anfragen" });
+  /* Erst die Signatur prüfen: Hinter einem Proxy teilen sich Meta und ein
+     Angreifer womöglich dieselbe IP. Gezählt werden nur Fehlversuche, und
+     eine gültig signierte Zustellung wird nie wegen der Sperre abgewiesen. */
   if (!validSignature(req.rawBody, req.get("X-Hub-Signature-256"))) {
+    if (waIpLimiter.blockedSec(ip)) return res.status(429).json({ error: "zu viele Anfragen" });
     waIpLimiter.noteFail(ip);
     audit("wa_signature_fail", { ip });
     return res.status(401).json({ error: "Signatur ungültig" });
@@ -1187,6 +1230,7 @@ wss.on("connection", (ws, req) => {
   // Live-Verbindung nie unverschlüsselt (ws://) annehmen, wenn HTTPS Pflicht ist.
   if (FORCE_HTTPS && cameOverPlainHttp(req && req.headers)) { try { ws.close(1008, "https"); } catch (_) {} return; }
   let authed = false, token = "";
+  let wsWinStart = Date.now(), wsCount = 0, wsRateNoted = false;
   // Token nicht mehr in der URL – Client schickt {type:"auth", token} als erste Nachricht.
   const authTimer = setTimeout(() => { if (!authed) { try { ws.close(); } catch (_) {} } }, 5000);
   ws.on("close", () => {
@@ -1196,6 +1240,16 @@ wss.on("connection", (ws, req) => {
   });
 
   ws.on("message", (data) => {
+    // Nachrichten pro Verbindung begrenzen: jede abgelehnte Aktion kostet
+    // einen Audit-Eintrag und einen kompletten Stand – ohne Grenze ließe
+    // sich damit die Platte füllen und der Server ausbremsen.
+    const tNow = Date.now();
+    if (tNow - wsWinStart >= WS_WINDOW_MS) { wsWinStart = tNow; wsCount = 0; wsRateNoted = false; }
+    if (++wsCount > WS_MAX_PER_WINDOW) {
+      if (!wsRateNoted) { wsRateNoted = true; audit("ws_rate_limited", { user: ws._user ? ws._user.username : null }); }
+      if (wsCount > WS_CLOSE_AFTER) { try { ws.close(1008, "zu viele Nachrichten"); } catch (_) {} }
+      return;
+    }
     let m;
     try { m = JSON.parse(data); } catch (_) { return; }
     if (!m || typeof m.type !== "string") return;
@@ -1222,9 +1276,11 @@ wss.on("connection", (ws, req) => {
        irgendjemand anders irgendeine erlaubte Aktion auslöst. Deshalb
        Ablehnung melden und den autoritativen Stand hinterherschicken. */
     const ablehnen = (grund) => {
-      try { ws.send(JSON.stringify({ type: "actionRejected", action: m.type, reason: grund })); } catch (_) {}
-      sendState(ws, u);
-      audit("action_denied", { user: u.username, role: u.role, type: m.type, reason: grund });
+      try { ws.send(JSON.stringify({ type: "actionRejected", action: clip(m.type), reason: grund })); } catch (_) {}
+      // Wer erst das Passwort ändern muss, bekommt keinen Stand – nur den Hinweis.
+      if (u.mustChangePassword) { try { ws.send(JSON.stringify({ type: "mustChange" })); } catch (_) {} }
+      else sendState(ws, u);
+      audit("action_denied", { user: u.username, role: u.role, type: clip(m.type), reason: grund });
     };
     if (u.mustChangePassword) return ablehnen("mustChangePassword");
     // Gerät meldet sich als Druckstation an/ab (keine Board-Aktion).
@@ -1253,7 +1309,7 @@ wss.on("connection", (ws, req) => {
       // Gesperrter freier Flieger (laufende Sperrzeit) ist inaktiv – keine Buchung, kein Briefing.
       if (blockedTarget(state.fleet, m, Date.now())) return ablehnen("blocked");
       // Ticketnummern sind eindeutig – auch wenn ein Client die Prüfung umgeht.
-      if (["addBacklog", "startNow", "addPassenger", "moveGroup"].includes(m.type) && duplicateTickets(state.fleet, m.group).length) {
+      if (["addBacklog", "startNow", "addPassenger", "removePassenger", "moveGroup"].includes(m.type) && duplicateTickets(state.fleet, m.group).length) {
         return ablehnen("duplicateTicket");
       }
       if (isConfigAction(m.type)) state.config = applyConfig(state.config, m);
@@ -1274,10 +1330,10 @@ wss.on("connection", (ws, req) => {
       // Nachvollziehbarkeit: im Audit steht, ob bewusst gegen W&B verteilt wurde.
       const ac = (state.fleet || []).find((x) => x && x.id === m.acId);
       const g = ac && (m.where === "active" ? ac.active : (ac.backlog || []).find((x) => x && x.id === m.groupId));
-      extra = { groupId: m.groupId, where: m.where, seatIdx: m.seatIdx, manual: !!m.manual,
+      extra = { groupId: clip(m.groupId), where: clip(m.where), seatIdx: Array.isArray(m.seatIdx) ? m.seatIdx.slice(0, 20) : undefined, manual: !!m.manual,
         cg: g && g.cg, inLimits: g && g.seatingManual ? g.seatingManual.inLimits : true };
     }
-    audit("action", { user: u.username, role: u.role, type: m.type, acId: m.acId, ...extra });
+    audit("action", { user: u.username, role: u.role, type: clip(m.type), acId: clip(m.acId), ...extra });
   });
 });
 

@@ -130,7 +130,8 @@ export function dueSms(fleet, sms, smsLog, nowMs, waFor = () => []) {
     const wa = waOn ? (waFor(b.g.id) || []) : [];
     const to = !wa.length && smsOn && b.g.smsOk ? normalizePhone(b.g.phone) : null;
     if (!to && !wa.length) continue;
-    const log = ((smsLog && smsLog[b.g.id]) || []).filter((e) => e.channel === "wa" || !!e.test === test);
+    const own = smsLog && Object.prototype.hasOwnProperty.call(smsLog, b.g.id) && Array.isArray(smsLog[b.g.id]);
+    const log = (own ? smsLog[b.g.id] : []).filter((e) => e.channel === "wa" || !!e.test === test);
     for (const r of rules) {
       if (log.some((e) => e.ruleId === r.id)) continue;           // schon gefeuert
       const x = Math.max(0, Number(r.minutes) || 0);
