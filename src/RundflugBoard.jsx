@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, takeoffBlockedUntil, fixedBlockRanges, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, takeoffBlockedUntil, fixedBlockRanges, canBriefNext, earlyBriefMinOf, earlyBriefFromMs, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
@@ -958,7 +958,8 @@ function Board() {
 
   const startNow = (id, g) => dispatch({ type: "startNow", acId: id, group: g, ts: Date.now() });
   const addBacklog = (id, g) => dispatch({ type: "addBacklog", acId: id, group: g });
-  const pullToBriefing = (id, gId) => dispatch({ type: "pullToBriefing", acId: id, groupId: gId, ts: Date.now() });
+  const pullToBriefing = (id, gId) => dispatch({ type: "pullToBriefing", acId: id, groupId: gId, ts: Date.now(), leadMin: earlyBriefMinOf(cfg) });
+  const cancelNext = (id) => dispatch({ type: "cancelNext", acId: id });
   // Kein Auto-Druck in der Admin-Vorschau: die zugehörige Aktion ist dort gesperrt.
   // Modus „Druckstation“: Auftrag an den Server, gedruckt wird am Gerät mit Drucker.
   const printForBriefing = (ac, group) => {
@@ -1273,7 +1274,7 @@ function Board() {
       {view === "board" ? (
         <main className="rb-grid">
           {fleetView.map((ac) => (
-            <Strip key={ac.id} ac={ac} role={uiRole} perm={perm} backlogWarn={backlogWarnOf(cfg)}
+            <Strip key={ac.id} ac={ac} role={uiRole} perm={perm} backlogWarn={backlogWarnOf(cfg)} leadMin={earlyBriefMinOf(cfg)}
               onOpen={() => setDetailId(ac.id)}
               onPrimary={() => {
                 if (isBlockedNow(ac, Date.now())) return;
@@ -1281,6 +1282,7 @@ function Board() {
                 if (perm.board && ac.status === "briefing") return board(ac.id);
                 if (perm.fly && ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); if (h) { setRejected(`${ac.reg}: Start erst ab ${fmtHM(h.until)} – der Flug würde in die Sperre ${h.block ? `${fmtHM(h.block.s)}–${fmtHM(h.block.e)}` : ""} laufen.`); return; } return takeoff(ac.id); }
                 if (perm.fly && ac.status === "luft") return land(ac.id);
+                if (perm.briefing && ac.status === "luft" && canBriefNext(ac, Date.now(), earlyBriefMinOf(cfg))) return pullToBriefingPrint(ac.id);
                 if (perm.aus && ac.status === "aus") return toggleAus(ac.id);
               }} />
           ))}
@@ -1302,7 +1304,7 @@ function Board() {
           onAddToGroup={(id, where, groupId, g) => { doAddPassenger(id, where, where === "backlog" ? groupId : undefined, g); setBooking(false); }} />
       )}
       {detail && (
-        <DetailModal ac={detail} fleet={fleetView} role={uiRole} perm={perm}
+        <DetailModal ac={detail} fleet={fleetView} role={uiRole} perm={perm} leadMin={earlyBriefMinOf(cfg)} onCancelNext={() => cancelNext(detail.id)}
           onClose={() => setDetailId(null)}
           onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
           onUnboard={() => unboard(detail.id)} onUntakeoff={() => untakeoff(detail.id)} onUnland={() => unland(detail.id)}
@@ -1362,7 +1364,8 @@ function Board() {
 /* ================================================================== */
 /*  Strip                                                             */
 /* ================================================================== */
-function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
+function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
+  const briefNext = canBriefNext(ac, Date.now(), leadMin);
   const blocked = isBlockedNow(ac, Date.now());
   const s = blocked ? STATUS.gesperrt : STATUS[ac.status];
   const a = ac.active;
@@ -1375,14 +1378,19 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
   else if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
   else if (ac.status === "briefing") { actionLabel = "Geboarded"; ActionIcon = Check; }
   else if (ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); actionLabel = h ? `Start ab ${fmtHM(h.until)}` : "Gestartet"; ActionIcon = h ? Clock : Plane; }
-  else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
+  else if (ac.status === "luft") {
+    // Wer nicht landen darf (Groundcrew), holt hier schon die nächste Gruppe.
+    if (!perm.fly && perm.briefing && briefNext) { actionLabel = "Nächste holen"; ActionIcon = Users; }
+    else { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
+  }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
   // Buchung läuft zentral über „Neue Buchung" – je Flieger nur Dispatch-Aktionen.
   // Der Knopf erscheint nur, wenn die Rolle den nächsten Schritt darf (Rechte-Tabelle).
   const showAction = !!actionLabel && (ac.status === "frei" ? (ac.backlog.length > 0 && perm.briefing)
     : ac.status === "briefing" ? perm.board
-    : (ac.status === "boarded" || ac.status === "luft") ? perm.fly : perm.aus);
+    : ac.status === "luft" ? perm.fly || (perm.briefing && briefNext)
+    : ac.status === "boarded" ? perm.fly : perm.aus);
 
   return (
     <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
@@ -1425,6 +1433,16 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
           )}
         </div>
         <div className="rb-strip-foot">
+          {ac.next && (
+            <span className="rb-blocktag" style={{ color: STATUS.briefing.color, borderColor: STATUS.briefing.color + "88" }} title="Nächste Gruppe ist schon gebrieft – sie ist nach der Landung dran.">
+              <Users size={10} /> Nächste im Briefing: {ac.next.label || ac.next.name || (ac.next.passengers && ac.next.passengers[0] && ac.next.passengers[0].name) || "Gruppe"}
+            </span>
+          )}
+          {!ac.next && ac.status === "luft" && (ac.backlog || []).length > 0 && (() => { const from = earlyBriefFromMs(ac, leadMin); return from ? (
+            <span className="rb-blocktag" style={{ color: briefNext ? STATUS.frei.color : "var(--txt2)", borderColor: (briefNext ? STATUS.frei.color : "#8899aa") + "66" }} title="Nächste Gruppe kann schon vor der Landung gebrieft werden.">
+              <Users size={10} /> {briefNext ? "Nächste Gruppe jetzt briefen" : `Nächste briefen ab ${fmtHM(from)}`}
+            </span>
+          ) : null; })()}
           {ac.status !== "aus" && (() => {
             const now = Date.now();
             const ab = activeBlock(ac, now);
@@ -2129,7 +2147,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
         {isActive && onUnboard && perm.board && ac.status === "boarded" && (
           <button className="rb-ghost rb-undo" title="Versehentlich auf „Geboarded“ gedrückt? Zurück ins Briefing." onClick={onUnboard}><Undo2 size={15} /> Zurück ins Briefing</button>
         )}
-        {isActive && onUntakeoff && perm.fly && ac.status === "luft" && (
+        {isActive && onUntakeoff && perm.fly && ac.status === "luft" && !ac.next && (
           <button className="rb-ghost rb-undo" title="Versehentlich auf „Gestartet“ gedrückt? Zurück auf „Geboarded“." onClick={() => { if (confirm("Start zurücknehmen? Der Flieger steht dann wieder auf „Geboarded“.")) onUntakeoff(); }}><Undo2 size={15} /> Start zurücknehmen</button>
         )}
       </div>
@@ -2140,7 +2158,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull, onUnboard, onUntakeoff, onUnland,
+function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, onBoard, onTakeoff, onLand, onCancel, onPull, onUnboard, onUntakeoff, onUnland,
   onRemove, onReorder, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const blocked = isBlockedNow(ac, Date.now());
@@ -2235,6 +2253,26 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
           )}
         </div>
 
+        {ac.next && (
+          <div className="rb-block">
+            <h4>Nächste Gruppe · schon im Briefing</h4>
+            <div className="rb-active-card">
+              <div className="rb-bl-info">
+                <span className="rb-grp-name" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {ac.next.label || ac.next.name || "Gruppe"}{ac.next.ticket && <span className="rb-ticket-chip">#{ac.next.ticket}</span>}
+                </span>
+                <span className="rb-grp-meta">{ac.next.guests} {ac.next.guests === 1 ? "Gast" : "Gäste"}{ac.next.totalKg != null && <> · {ac.next.totalKg} kg</>} · Briefing seit {fmtHM(ac.next.briefingTs)}{ac.next.briefedBy && <> · {ac.next.briefedBy.username}</>}</span>
+                <span className="rb-grp-meta">{groupPassengers(ac.next).map((p) => `${p.name}${p.ticket ? ` #${p.ticket}` : ""}`).join(" · ")}</span>
+              </div>
+              <div className="rb-grp-actions">
+                {perm.print && <button className="rb-mini" onClick={() => onPrint(ac.next)}><Printer size={14} /> Beladeplan</button>}
+                {perm.briefing && <button className="rb-ghost" onClick={onCancelNext}>Zurück in Backlog</button>}
+              </div>
+              <p className="rb-hint" style={{ margin: "6px 0 0" }}>Nach „Gelandet“ ist diese Gruppe automatisch dran (Status Briefing) – dann „Geboarded“.</p>
+            </div>
+          </div>
+        )}
+
         <div className="rb-block">
           <div className="rb-block-head"><h4>Backlog ({ac.backlog.length})</h4></div>
           {ac.backlog.length === 0 && <div className="rb-empty2">Keine wartenden Gruppen.</div>}
@@ -2261,7 +2299,16 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
                   <span className="rb-grp-meta">{g.guests}{g.totalKg != null && <> · {g.totalKg} kg</>}{g.returnTime && <> · zurück {g.returnTime}</>}</span>
                 </div>
                 <div className="rb-bl-act">
-                  {perm.briefing && <button className="rb-mini go" disabled={ac.status !== "frei" || blocked} title={blocked ? "Flieger ist gesperrt – erst nach der Sperre" : ac.status !== "frei" ? "Flieger erst frei machen" : ""} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>}
+                  {perm.briefing && (() => {
+                    const early = canBriefNext(ac, Date.now(), leadMin);
+                    const from = earlyBriefFromMs(ac, leadMin);
+                    const ok = (ac.status === "frei" && !blocked) || early;
+                    const why = blocked ? "Flieger ist gesperrt – erst nach der Sperre"
+                      : ac.status === "luft" && ac.next ? "Die nächste Gruppe ist schon im Briefing"
+                      : ac.status === "luft" && from ? `Ab ${fmtHM(from)} (${leadMin} min vor der geplanten Landung)`
+                      : ac.status !== "frei" ? "Flieger erst frei machen" : "";
+                    return <button className="rb-mini go" disabled={!ok} title={ok ? (early ? "Nächste Gruppe schon briefen – der Flieger ist noch in der Luft" : "") : why} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>;
+                  })()}
                   {perm.book && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
                 </div>
               </div>
@@ -3092,6 +3139,12 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           </p>
         )}
         <GuestStatusSettings cfg={cfg} onSaveConfig={onSaveConfig} />
+        <div className="rb-field" style={{ marginTop: 10 }}>
+          <label>Nächste Gruppe briefen ab so vielen Minuten vor der geplanten Landung</label>
+          <input type="number" min="0" max="60" value={earlyBriefMinOf(cfg)}
+            onChange={(e) => { const v = Math.round(Number(e.target.value)); if (v >= 0 && v <= 60) onSaveConfig({ earlyBriefMin: v }); }} />
+          <span className="rb-hint" style={{ margin: 0 }}>Solange der Flieger fliegt, kann die Groundcrew die nächste Gruppe schon holen und briefen. 0 = erst ab der geplanten Landezeit.</span>
+        </div>
         <div className="rb-field rb-backlog-warn-field" style={{ marginTop: 10 }}>
           <label>Info-Symbol, wenn so viele Gruppen an einem Flieger warten</label>
           <input type="number" min="1" max="50" value={backlogWarnOf(cfg)}
@@ -3743,6 +3796,7 @@ const CSS = `
 .rb-clock{font-family:var(--font-mono);font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
+.rb-grp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;}
 .rb-takeoff-hold{flex-basis:100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#F0506E;background:rgba(240,80,110,.08);border:1px solid rgba(240,80,110,.35);border-radius:9px;padding:7px 10px;font-size:13px;}
 .rb-crew-btn{position:relative;}
 .rb-crew-btn.alert{color:#F5A524;box-shadow:0 0 0 2px rgba(245,165,36,.55);}

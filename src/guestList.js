@@ -24,6 +24,7 @@ export function guestListRows(fleet) {
   for (const ac of Array.isArray(fleet) ? fleet : []) {
     if (!ac) continue;
     if (ac.active) out.push(...rowsOfGroup(ac, ac.active, ac.status === "boarded" || ac.status === "luft" ? ac.status : "briefing"));
+    if (ac.next) out.push(...rowsOfGroup(ac, ac.next, "briefing"));
     for (const g of ac.backlog || []) if (g) out.push(...rowsOfGroup(ac, g, "wartet"));
     for (const e of ac.flightLog || []) {
       if (!e) continue;

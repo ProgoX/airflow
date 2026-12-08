@@ -12,6 +12,9 @@ export function crewStatus(fleet, crewUsers) {
   for (const ac of Array.isArray(fleet) ? fleet : []) {
     const by = ac && ac.active && ac.status === "briefing" && ac.active.briefedBy;
     if (by && by.id && !jobs.has(by.id)) jobs.set(by.id, { acId: ac.id, reg: ac.reg || "", since: ac.active.briefingTs || null });
+    // Nächste Gruppe im Briefing, während der Flieger noch fliegt.
+    const nb = ac && ac.next && ac.next.briefedBy;
+    if (nb && nb.id && !jobs.has(nb.id)) jobs.set(nb.id, { acId: ac.id, reg: ac.reg || "", since: ac.next.briefingTs || null });
   }
   const seen = new Set();
   return (Array.isArray(crewUsers) ? crewUsers : [])

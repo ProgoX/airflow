@@ -36,13 +36,17 @@ export function guestStatus(fleet, ticket, nowMs) {
       // Briefing und Geboarded: die Gäste sind dran bzw. schon am Flieger.
       return { found: true, state: "briefing", ...ohneNamen(ac), guests, briefingTs: a.briefingTs || ac.cycleStartTs || null };
     }
+    // Nächste Gruppe, schon gebrieft, während der Flieger noch fliegt.
+    if (ac.next && groupHasTicket(ac.next, t)) {
+      return { found: true, state: "briefing", ...ohneNamen(ac), guests: ac.next.guests || 0, briefingTs: ac.next.briefingTs || null };
+    }
     const bl = ac.backlog || [];
     const i = bl.findIndex((g) => groupHasTicket(g, t));
     if (i >= 0) {
       const paused = ac.status === "aus";
       const { backlogStarts } = slotTimes(ac, nowMs);
       return { found: true, state: "wartet", ...ohneNamen(ac), guests: bl[i].guests || 0,
-        ahead: i + (ac.active ? 1 : 0),
+        ahead: i + (ac.active ? 1 : 0) + (ac.next ? 1 : 0),
         etaTs: paused ? null : (backlogStarts[i] ?? null),
         paused };
     }
@@ -70,6 +74,7 @@ export function findGroupByTicket(fleet, ticket) {
   for (const ac of fleet) {
     if (!ac) continue;
     if (ac.active && groupHasTicket(ac.active, t)) return { acId: ac.id, groupId: ac.active.id, where: "active" };
+    if (ac.next && groupHasTicket(ac.next, t)) return { acId: ac.id, groupId: ac.next.id, where: "next" };
     const g = (ac.backlog || []).find((x) => groupHasTicket(x, t));
     if (g) return { acId: ac.id, groupId: g.id, where: "backlog" };
   }
