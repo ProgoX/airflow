@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
@@ -10,11 +10,13 @@ import { toCsv } from "./csv.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
-import { printModeOf, CLAIM_TIMEOUT_MS } from "./printJobs.js";
+import { printModeOf, effectivePrintMode, CLAIM_TIMEOUT_MS } from "./printJobs.js";
 import { WA_START_TEXT } from "./waLogic.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
+/* Merker im Browser: wohin DIESES Gerät druckt („local“/„station“, leer = Standard vom Admin). */
+const DEVICE_PRINT_KEY = "rb_print_mode";
 
 /* ================================================================== *
  *  Rundflug-Dispatchboard · Open Airport Freiburg
@@ -794,6 +796,12 @@ function Board() {
   const [printNote, setPrintNote] = useState(null); // { text, warn?, local? }
   const [isStation, setIsStation] = useState(() => { try { return localStorage.getItem(STATION_KEY) === "1"; } catch (_) { return false; } });
   const stationRef = useRef(isStation);
+  const [devicePrint, setDevicePrintState] = useState(() => { try { return localStorage.getItem(DEVICE_PRINT_KEY) || ""; } catch (_) { return ""; } });
+  const setDevicePrint = (m) => {
+    setDevicePrintState(m || "");
+    try { if (m) localStorage.setItem(DEVICE_PRINT_KEY, m); else localStorage.removeItem(DEVICE_PRINT_KEY); } catch (_) {}
+  };
+  const [showPrintSetup, setShowPrintSetup] = useState(false);
   useEffect(() => {
     if (!printNote) return;
     const t = setTimeout(() => setPrintNote(null), printNote.warn ? 15000 : 5000);
@@ -940,7 +948,7 @@ function Board() {
   // Modus „Druckstation“: Auftrag an den Server, gedruckt wird am Gerät mit Drucker.
   const printForBriefing = (ac, group) => {
     if (previewRef.current || !ac || !group) return;
-    if (printModeOf(cfg) !== "station") { printLoadSheet(ac, group, cfg); return; }
+    if (effectivePrintMode(cfg, devicePrint) !== "station") { printLoadSheet(ac, group, cfg); return; }
     const local = () => { setPrintNote(null); printLoadSheet(ac, group, cfg); };
     // Kurz warten: die Board-Aktion (z. B. „Direkt ins Briefing“) läuft per
     // WebSocket und muss beim Server angekommen sein, bevor er die Gruppe sucht.
@@ -1185,8 +1193,8 @@ function Board() {
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
           {perm.print && !preview && (
-            <button className={"rb-icon-btn" + (isStation ? " rb-station-on" : "")} title={isStation ? "Druckstation beenden" : "Dieses Gerät als Druckstation nutzen"}
-              onClick={() => { if (isStation ? confirm("Druckstation auf diesem Gerät beenden?") : confirm("Dieses Gerät als Druckstation nutzen?\n\nBeladepläne der Helfer werden dann hier gedruckt. Den Tab offen und im Vordergrund lassen.")) setStation(!isStation); }}>
+            <button className={"rb-icon-btn" + (isStation ? " rb-station-on" : "")} title={isStation ? "Druckstation aktiv – Druckeinstellung ändern" : "Wo druckt dieses Gerät?"}
+              onClick={() => setShowPrintSetup(true)}>
               <Printer size={18} />
             </button>
           )}
@@ -1217,7 +1225,7 @@ function Board() {
         </div>
       )}
       {stationPrint && <PrintStationPanel jobs={printJobs} onReprint={reprint} onStop={() => { if (confirm("Druckstation auf diesem Gerät beenden?")) setStation(false); }} />}
-      {!isStation && perm.print && printModeOf(cfg) === "station" && !stationOnline && (
+      {!isStation && perm.print && effectivePrintMode(cfg, devicePrint) === "station" && !stationOnline && (
         <div className="rb-rejected" role="status" style={{ opacity: 0.85 }}>
           <AlertTriangle size={15} /> Druckstation nicht verbunden – Beladepläne warten, bis sie wieder online ist.
         </div>
@@ -1294,6 +1302,12 @@ function Board() {
           </div>
         );
       })()}
+      {showPrintSetup && <PrintSetupModal isStation={isStation} devicePrint={devicePrint} defaultMode={printModeOf(cfg)} stationOnline={stationOnline}
+        onChoose={(m) => {
+          if (m === "isStation") { if (!isStation) setStation(true); }
+          else { if (isStation) setStation(false); setDevicePrint(m); }
+          setShowPrintSetup(false);
+        }} onClose={() => setShowPrintSetup(false)} />}
       {showChecklist && checkEval && <ChecklistModal ev={checkEval} onClose={() => setShowChecklist(false)} />}
       {showUsers && (
         <UserManagementModal currentUserId={userId} cfg={cfg} onSetRights={(rights) => dispatch({ type: "setRights", rights })} onClose={() => setShowUsers(false)}
@@ -1447,8 +1461,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   /* ---- Scoring: höherer Score = bessere Empfehlung ---- */
   const scoreAc = (ac) => {
     let s = 0;
-    if (activeBlock(ac, nowMs)) return -99999;
-    if (ac.status === "frei" && !ac.active && !ac.backlog.length) s += 2000; // sofort frei
+    // Gesperrt: buchbar ins Backlog, der Slot liegt dann hinter der Sperre –
+    // die Wartezeit unten sortiert ihn automatisch nach hinten.
+    if (ac.status === "frei" && !ac.active && !ac.backlog.length && !activeBlock(ac, nowMs)) s += 2000; // sofort frei
     if (capOf(ac) === guests) s += 1000;                                     // exakter Kapazitäts-Fit
     else if (capOf(ac) < guests) return -99999;
     if (capOf(ac) === 3 && guests === 3) s += 500;
@@ -1459,7 +1474,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   /* ---- NEUE Buchung: freie/Backlog-Flieger nur mit den neuen Gästen ---- */
   const newEvals = fleet.map((ac) => ({ ac, ev: allWeights ? evaluateWB(ac.wb, w) : { state: capOf(ac) >= guests ? "pending" : "cap" } }));
   const newOpts = newEvals
-    .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus" && !isBlockedNow(e.ac, nowMs))
+    .filter((e) => e.ev.state === "ok" && e.ac.status !== "aus")
     .map((e) => ({ key: `new:${e.ac.id}`, kind: "new", ac: e.ac, ev: e.ev }));
 
   /* ---- DAZUBUCHEN: bestehende Buchungen mit freien Plätzen, wenn das
@@ -1468,7 +1483,6 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   if (allWeights) {
     for (const ac of fleet) {
       if (ac.status === "aus") continue;
-      if (activeBlock(ac, nowMs)) continue;
       const fillable = [];
       // Dazubuchen nur zu wartenden Backlog-Gruppen – nicht zu Fliegern im Briefing/Flug
       for (const bg of ac.backlog) fillable.push({ where: "backlog", groupId: bg.id, g: bg });
@@ -1487,10 +1501,9 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
     o.kind === "join" ? 3000 - Math.round((nextSlotMs(o.ac, nowMs) - nowMs) / 60000) : scoreAc(o.ac);
   const options = [...joinOpts, ...newOpts].sort((a, b) => scoreOpt(b) - scoreOpt(a));
 
-  const blockWhy = (ac) => { const b = activeBlock(ac, nowMs); return b ? `gesperrt bis ${fmtHM(b.e)}` : null; };
   const excluded = newEvals
-    .filter((e) => (e.ev.state !== "pending" && e.ev.state !== "ok") || e.ac.status === "aus" || isBlockedNow(e.ac, nowMs))
-    .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : isBlockedNow(e.ac, nowMs) ? blockWhy(e.ac) : null }));
+    .filter((e) => (e.ev.state !== "pending" && e.ev.state !== "ok") || e.ac.status === "aus")
+    .map((e) => ({ ac: e.ac, ev: e.ev, why: e.ac.status === "aus" ? "außer Betrieb" : null }));
 
   useEffect(() => { if (selKey && !options.find((o) => o.key === selKey)) setSelKey(null); }, [guests, weights.join(",")]); // eslint-disable-line
   useEffect(() => {
@@ -1551,11 +1564,6 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
     <Modal onClose={onClose} title="Neue Buchung" wide>
       <div className="rb-form">
         <div className="rb-field">
-          <label>Name der Buchung (optional)</label>
-          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Müller" />
-        </div>
-
-        <div className="rb-field">
           <label>Anzahl Gäste</label>
           <div className="rb-seg">
             {Array.from({ length: maxCap }, (_, i) => i + 1).map((n) => (
@@ -1597,6 +1605,11 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
             <label className="rb-kid-check"><input type="checkbox" checked={smsOk} disabled={!phone.trim()} onChange={(e) => setSmsOk(e.target.checked)} /> SMS-Benachrichtigung OK</label>
             <span className="rb-hint" style={{ margin: 0 }}>Ohne Häkchen keine automatische SMS. Nummer wird am Folgetag gelöscht.</span>
           </div>
+        </div>
+
+        <div className="rb-field">
+          <label>Name der Buchung (optional)</label>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Familie Müller – nur zur Anzeige im Board" />
         </div>
 
         <div className="rb-field">
@@ -1647,7 +1660,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
                     <div className="rb-ac-opt-top">
                       <span className="rb-ac-reg">{o.ac.reg}</span>
                       <span className="rb-ac-slot" style={{ color: ab ? RED : slotFree ? STATUS.frei.color : AMBER }}>
-                        <Clock size={11} /> {ab ? `gesperrt bis ${fmtHM(ab.e)}${ab.reason ? ` · ${ab.reason}` : ""}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
+                        <Clock size={11} /> {ab ? `frei ab ${fmtHM(slot)} · gesperrt bis ${fmtHM(ab.e)}${ab.reason ? ` (${ab.reason})` : ""}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
                       </span>
                     </div>
                     <span className="rb-ac-type">{o.ac.type} · {STATUS[o.ac.status].label.toLowerCase()} · {capOf(o.ac)} {capOf(o.ac) === 1 ? "Platz" : "Plätze"}</span>
@@ -1655,7 +1668,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
                       <span><Scale size={11} /> {Math.round(o.ev.totalW)}/{o.ac.wb.mtow} kg ({Math.round(pct)}%)</span>
                       <span><Gauge size={11} /> CG {o.ev.cg.toFixed(2)} <em>({num(o.ac.wb.cgFwd).toFixed(2)}–{num(o.ac.wb.cgAft).toFixed(2)})</em></span>
                     </div>
-                    {!free && <span className="rb-ac-busy">nur Backlog möglich</span>}
+                    {(!free || ab) && <span className="rb-ac-busy">nur Backlog möglich</span>}
                     {o.kind === "new" && (o.ac.backlog || []).length >= backlogWarn && (
                       <span className="rb-ac-backlog-info"><Info size={11} /> {o.ac.backlog.length} Gruppen warten schon</span>
                     )}
@@ -2950,6 +2963,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
       wb: { mtow: 1000, emptyW: 700, emptyArm: 1.0, pilotW: 85, pilotArm: 0.95, fuelW: 45, fuelArm: 1.15, seats: [seat("Vorne re", 0.95)], cgFwd: 0.85, cgAft: 1.20, unit: "m" } };
     onCreateAircraft(ac); setEditId(ac.id);
   };
+  const duplicate = (src) => { const ac = duplicateAircraft(src); if (ac) { onCreateAircraft(ac); setEditId(ac.id); } };
   const remove = (id) => { if (confirm("Flieger löschen?")) onRemoveAircraft(id); };
   const reset = () => setConfirmReset(true);
   const doReset = () => { onReset(); setEditId(null); setConfirmReset(false); };
@@ -2979,7 +2993,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
         </label>
         <div className="rb-field" style={{ marginTop: 8 }}>
-          <label>Beladeplan drucken</label>
+          <label>Beladeplan drucken – Standard für Geräte ohne eigene Wahl</label>
           <select value={cfg?.printMode === "station" ? "station" : "local"} onChange={(e) => onSaveConfig({ printMode: e.target.value })}>
             <option value="local">auf dem eigenen Gerät (Druckdialog dort)</option>
             <option value="station">an der Druckstation (Gerät mit Drucker)</option>
@@ -2987,7 +3001,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         </div>
         {cfg?.printMode === "station" && (
           <p className="rb-hint" style={{ marginTop: 4 }}>
-            Am Gerät mit Drucker oben auf das Drucker-Symbol tippen („Dieses Gerät als Druckstation nutzen“). Ohne Druckdialog druckt es,
+            Am Gerät mit Drucker oben auf das Drucker-Symbol tippen → „Dieses Gerät ist die Druckstation“. Jedes Gerät kann dort auch selbst wählen, ob es selbst druckt oder an die Station schickt. Ohne Druckdialog druckt es,
             wenn Chrome oder Edge mit <code>--kiosk-printing</code> gestartet wird (siehe README).
           </p>
         )}
@@ -3024,6 +3038,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
       <h4 style={{ margin: "0 0 10px" }}>Flotte</h4>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
       {isAdmin && fleet.length > 0 && <FleetTimes fleet={fleet} onApply={onSetFleetTimes} />}
+      {isAdmin && <div className="rb-io-row" style={{ marginBottom: 8 }}><button className="rb-secondary" onClick={create}><Plus size={15} /> Neuen Flieger anlegen</button><span className="rb-hint" style={{ margin: 0, alignSelf: "center" }}>oder bei einem Flieger <Copy size={12} /> zum Duplizieren</span></div>}
       <div className="rb-fleet-list">
         {fleet.map((a) => {
           const ok = wbComplete(a.wb);
@@ -3037,6 +3052,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
                   {a.example && <em className="rb-ex"> · Beispiel</em>}
                 </span>
               </button>
+              {isAdmin && <button className="rb-mini" title={`${a.reg} duplizieren (Typ, W&B und Zeiten übernehmen)`} aria-label={`${a.reg} duplizieren`} onClick={() => duplicate(a)}><Copy size={15} /></button>}
               {isAdmin && <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>}
             </div>
           );
@@ -3058,7 +3074,6 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
       <div className="rb-modal-foot">
         {isAdmin && <button className="rb-secondary" onClick={() => { setEodExported(false); setConfirmEod(true); }}><FileText size={15} /> Tagesabschluss</button>}
         {isAdmin && <button className="rb-ghost danger-text" onClick={reset}><RotateCcw size={15} /> Zurücksetzen</button>}
-        {isAdmin && <button className="rb-secondary" onClick={create}><Plus size={15} /> Flieger anlegen</button>}
         <button className="rb-go" onClick={onClose}>Fertig</button>
       </div>
     </Modal>
@@ -3152,6 +3167,32 @@ function FleetTimes({ fleet, onApply }) {
 
 /* Checkliste für den Veranstaltungstag (nur Admin). Auto-Punkte prüft
    Airflow selbst, Hand-Punkte hakt der Admin ab – gültig für heute. */
+/* Wo druckt dieses Gerät? Jede:r stellt das für sich ein (im Browser
+   gemerkt); ohne eigene Wahl gilt der Standard aus den Einstellungen. */
+function PrintSetupModal({ isStation, devicePrint, defaultMode, stationOnline, onChoose, onClose }) {
+  const cur = isStation ? "isStation" : devicePrint || "";
+  const defLabel = defaultMode === "station" ? "an die Druckstation" : "selbst auf diesem Gerät";
+  const opts = [
+    { key: "local", title: "Selbst drucken", hint: "Der Beladeplan öffnet sich auf diesem Gerät mit dem Druckdialog." },
+    { key: "station", title: "An die Druckstation schicken", hint: stationOnline ? "Druckstation ist verbunden." : "Gerade ist keine Druckstation verbunden – Aufträge warten, bis sie online ist." },
+    { key: "isStation", title: "Dieses Gerät ist die Druckstation", hint: "Beladepläne aller Helfer werden hier gedruckt. Tab offen und im Vordergrund lassen." },
+    { key: "", title: `Standard übernehmen (${defLabel})`, hint: "So, wie es in den Einstellungen für alle vorgegeben ist." },
+  ];
+  return (
+    <Modal onClose={onClose} title="Wo druckt dieses Gerät?">
+      <div className="rb-print-opts">
+        {opts.map((o) => (
+          <button key={o.key || "default"} className={"rb-print-opt" + (cur === o.key ? " sel" : "")} onClick={() => onChoose(o.key)}>
+            <span className="rb-check-ico">{cur === o.key ? <Check size={16} /> : <Circle size={14} />}</span>
+            <span><b>{o.title}</b><br /><span className="rb-hint" style={{ margin: 0 }}>{o.hint}</span></span>
+          </button>
+        ))}
+      </div>
+      <p className="rb-hint">Gilt nur für dieses Gerät und bleibt im Browser gespeichert.</p>
+    </Modal>
+  );
+}
+
 function ChecklistModal({ ev, onClose }) {
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState("");
@@ -3538,6 +3579,9 @@ const CSS = `
 .rb-clock{font-family:var(--font-mono);font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
+.rb-print-opts{display:flex;flex-direction:column;gap:8px;}
+.rb-print-opt{display:flex;gap:10px;align-items:flex-start;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:11px;padding:11px 12px;color:var(--txt);cursor:pointer;font:inherit;}
+.rb-print-opt.sel{border-color:#2FBF71;box-shadow:0 0 0 1px #2FBF71 inset;}
 .rb-presence-pop{position:absolute;top:calc(100% + 7px);right:0;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 11px;min-width:185px;box-shadow:0 14px 38px rgba(0,0,0,.45);display:none;z-index:60;}
 .rb-conn-wrap:hover .rb-presence-pop{display:block;}
 .rb-presence-h{font-size:11px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;}
