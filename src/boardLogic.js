@@ -79,6 +79,7 @@ export const CAPABILITIES = [
   { key: "sms",      label: "SMS-Einstellungen",           hint: "Auto-SMS, Testmodus, Regeln, Vorlagen" },
   { key: "texts",    label: "Anzeige-Texte & Druck",       hint: "Titel, Untertitel, Veranstaltung, automatischer Druck" },
   { key: "message",  label: "Nachrichten an Helfer",       hint: "Push-Nachricht an alle oder bestimmte Rollen, mit Quittung" },
+  { key: "guestlist", label: "Gästeliste & Ticketsuche",   hint: "Alle Namen und Ticketnummern des Tages durchsuchen (z. B. Ticket verloren)" },
 ];
 export const DEFAULT_RIGHTS = {
   book:     ["dispatch", "kasse"],
@@ -93,14 +94,15 @@ export const DEFAULT_RIGHTS = {
   sms:      ["dispatch"],
   texts:    ["dispatch"],
   message:  ["dispatch"],
+  guestlist: ["dispatch", "groundcrew", "kasse"],
 };
 /* Welche Board-Aktion gehört zu welchem Recht. Was hier fehlt, darf nur
    der Admin (siehe ADMIN_ONLY_ACTIONS) – unbekannte Aktionen niemand. */
 export const ACTION_CAP = {
   addBacklog: "book", startNow: "book", addPassenger: "book", removePassenger: "book", removeBacklog: "book",
   pullToBriefing: "briefing", cancelActive: "briefing",
-  board: "board",
-  takeoff: "fly", land: "fly",
+  board: "board", unboard: "board",
+  takeoff: "fly", land: "fly", untakeoff: "fly", unland: "fly",
   toggleAus: "aus",
   moveGroup: "move", setSeating: "move", reorderBacklog: "move",
   addBlock: "blocks", removeBlock: "blocks",
@@ -419,13 +421,13 @@ export function redactFleetForViewer(fleet) {
   return (fleet || []).map((ac) => {
     if (!ac || typeof ac !== "object") return ac;
     // Auch Name und Rufnummer des Piloten sind Personendaten (der Helfer).
-    const { pilotPhone, pilotName, ...rest } = ac; // eslint-disable-line no-unused-vars
+    const { pilotPhone, pilotName, lastLanded, ...rest } = ac; // eslint-disable-line no-unused-vars
     return {
       ...rest,
       active: ac.active ? redactGroup(ac.active) : ac.active,
       backlog: (ac.backlog || []).map(redactGroup),
       flightLog: (ac.flightLog || []).map((e) => {
-        const { ticket, label, ...r } = e || {}; // eslint-disable-line no-unused-vars
+        const { ticket, label, pax, ...r } = e || {}; // eslint-disable-line no-unused-vars
         return r;
       }),
     };
@@ -566,6 +568,27 @@ export function checkAction(a) {
  *  Wird identisch auf Client (optimistisch) und Server (autoritativ)
  *  ausgeführt. Aktionen enthalten ts/ids, damit beide gleich rechnen.
  * ------------------------------------------------------------------ */
+/* „Landung zurücknehmen“ geht nur kurz nach der Landung und nur, solange
+   noch keine neue Gruppe aktiv ist. */
+export const UNDO_LAND_MS = 10 * 60 * 1000;
+export function canUnland(ac, nowMs) {
+  const l = ac && ac.lastLanded;
+  return !!l && !!l.group && ac.status === "frei" && !ac.active && Number.isFinite(nowMs) && nowMs - l.ts >= 0 && nowMs - l.ts <= UNDO_LAND_MS;
+}
+function undoLanding(ac) {
+  const l = ac.lastLanded, g = l.group;
+  const kids = (g.passengers || []).filter((p) => p && p.child).length;
+  const log = ac.flightLog || [];
+  const last = log[log.length - 1];
+  return {
+    ...ac, status: "luft", active: g, cycleStartTs: l.cycleStartTs, lastLanded: null,
+    flights: Math.max(0, (ac.flights || 0) - 1),
+    guestsFlown: Math.max(0, (ac.guestsFlown || 0) - (g.guests || 0)),
+    childrenFlown: Math.max(0, (ac.childrenFlown || 0) - kids),
+    flightLog: last && last.landTs === l.ts ? log.slice(0, -1) : log,
+  };
+}
+
 export function applyAction(fleet, a) {
   if (!Array.isArray(fleet)) return fleet;
   const map = (id, fn) => fleet.map((ac) => (ac.id === id ? fn({ ...ac }) : ac));
@@ -577,7 +600,7 @@ export function applyAction(fleet, a) {
   const isFree = (ac) => ac.status === "frei" && !ac.active;
   switch (a && a.type) {
     case "startNow":
-      return map(a.acId, (ac) => (isFree(ac) && a.group ? { ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts } : ac));
+      return map(a.acId, (ac) => (isFree(ac) && a.group ? { ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null } : ac));
     case "addBacklog":
       // Ohne Gruppe läge ein undefined im Backlog – jede spätere Aktion,
       // die den Backlog nach g.id durchsucht, würde daran werfen.
@@ -588,7 +611,7 @@ export function applyAction(fleet, a) {
         const bl = ac.backlog || [];
         const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
         if (!g) return ac;
-        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, backlog: bl.filter((x) => x.id !== g.id) };
+        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null, backlog: bl.filter((x) => x.id !== g.id) };
       });
     case "board":
       // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
@@ -611,15 +634,34 @@ export function applyAction(fleet, a) {
           takeoffTs: a0.takeoffTs || null,
           landTs: a.ts || Date.now(),
           durationMin: a0.durationMin || null,
+          // Namen + Tickets für die Gästeliste („Ticket verloren“); Tagesabschluss löscht sie.
+          pax: (a0.passengers || []).filter(Boolean).map((p) => ({ name: p.name || "", ticket: p.ticket || "" })),
         } : null;
         return {
           ...ac, status: "frei", active: null, cycleStartTs: null,
+          // Für „Landung zurücknehmen“ (UNDO_LAND_MS lang): die ganze Gruppe.
+          lastLanded: a0 ? { group: a0, ts: entry.landTs, cycleStartTs: ac.cycleStartTs || null } : null,
           flights: (ac.flights || 0) + (a0 ? 1 : 0),
           guestsFlown: (ac.guestsFlown || 0) + (a0 ? (a0.guests || 0) : 0),
           childrenFlown: (ac.childrenFlown || 0) + (a0 ? ((a0.passengers || []).filter((p) => p && p.child).length) : 0),
           flightLog: entry ? [...(ac.flightLog || []), entry] : (ac.flightLog || []),
         };
       });
+    /* ---- Einen Schritt zurück (versehentlich gedrückt) ---- */
+    case "unboard":
+      return map(a.acId, (ac) => {
+        if (!ac.active || ac.status !== "boarded") return ac;
+        const { boardedTs, ...g } = ac.active; // eslint-disable-line no-unused-vars
+        return { ...ac, status: "briefing", active: g };
+      });
+    case "untakeoff":
+      return map(a.acId, (ac) => {
+        if (!ac.active || ac.status !== "luft") return ac;
+        const { takeoffTs, ...g } = ac.active; // eslint-disable-line no-unused-vars
+        return { ...ac, status: "boarded", active: g };
+      });
+    case "unland":
+      return map(a.acId, (ac) => (canUnland(ac, a.ts) ? undoLanding(ac) : ac));
     case "cancelActive":
       // Zurück in den Backlog nur aus Briefing/Geboarded; ein Flug in der Luft endet mit „land“.
       return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
@@ -683,7 +725,7 @@ export function applyAction(fleet, a) {
       // Tagesabschluss: Buchungen, Sperren, Statistik & Protokoll löschen,
       // Flotte/W&B/Einstellungen aber behalten.
       return fleet.map((ac) => ({
-        ...ac, status: "frei", active: null, backlog: [], blocks: [], cycleStartTs: null,
+        ...ac, status: "frei", active: null, backlog: [], blocks: [], cycleStartTs: null, lastLanded: null,
         flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [],
       }));
     case "importFleet":
@@ -740,7 +782,7 @@ export function applyAction(fleet, a) {
         }
         if (r.id === a.toAcId) {
           if (a.toWhere === "active") {
-            r = { ...r, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts };
+            r = { ...r, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null };
           } else {
             r = { ...r, backlog: [...(r.backlog || []), a.group] };
           }

@@ -25,6 +25,19 @@ export function normalizeMessageInput(body) {
   return { text, roles };
 }
 
+/* Automatische Nachricht, wenn ein Flieger mit Wartenden außer Betrieb geht:
+   an Dispatch und Admin, mit der Liste der umzubuchenden Gruppen. */
+export function ausMessageText(ac) {
+  const bl = (ac && Array.isArray(ac.backlog) ? ac.backlog : []).filter(Boolean);
+  if (!bl.length) return "";
+  const list = bl.map((g) => {
+    const n = (g.label || g.name || (g.passengers && g.passengers[0] && g.passengers[0].name) || "Gruppe").trim();
+    return `${n}${g.ticket ? ` #${g.ticket}` : ""} (${g.guests || 0})`;
+  }).join(", ");
+  const t = `${ac.reg} ist außer Betrieb – ${bl.length} wartende ${bl.length === 1 ? "Gruppe" : "Gruppen"} bitte umbuchen: ${list}`;
+  return t.length > MSG_TEXT_MAX ? t.slice(0, MSG_TEXT_MAX - 1) + "…" : t;
+}
+
 /* Alte Nachrichten verwerfen (Alter und Anzahl). */
 export const pruneMessages = (messages, now) =>
   (Array.isArray(messages) ? messages : []).filter((m) => m && now - m.ts < MSG_KEEP_MS).slice(0, MSG_MAX);

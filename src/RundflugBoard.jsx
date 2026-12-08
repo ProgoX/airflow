@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Plane as PlaneIcon } from "lucide-react";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
@@ -12,6 +12,7 @@ import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 import { printModeOf, effectivePrintMode, CLAIM_TIMEOUT_MS } from "./printJobs.js";
 import { WA_START_TEXT } from "./waLogic.js";
+import { guestListRows, filterGuestRows, GUEST_STATE_LABEL } from "./guestList.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
@@ -802,6 +803,7 @@ function Board() {
     try { if (m) localStorage.setItem(DEVICE_PRINT_KEY, m); else localStorage.removeItem(DEVICE_PRINT_KEY); } catch (_) {}
   };
   const [showPrintSetup, setShowPrintSetup] = useState(false);
+  const [showGuests, setShowGuests] = useState(false);
   useEffect(() => {
     if (!printNote) return;
     const t = setTimeout(() => setPrintNote(null), printNote.warn ? 15000 : 5000);
@@ -1030,6 +1032,10 @@ function Board() {
   const removeBacklog = (id, gId) => dispatch({ type: "removeBacklog", acId: id, groupId: gId });
   const reorderBacklog = (id, gId, toIndex) => dispatch({ type: "reorderBacklog", acId: id, groupId: gId, toIndex });
   const toggleAus = (id) => dispatch({ type: "toggleAus", acId: id });
+  // Einen Schritt zurück (versehentlich gedrückt).
+  const unboard = (id) => dispatch({ type: "unboard", acId: id, ts: Date.now() });
+  const untakeoff = (id) => dispatch({ type: "untakeoff", acId: id, ts: Date.now() });
+  const unland = (id) => dispatch({ type: "unland", acId: id, ts: Date.now() });
   const addBlock = (id, b) => dispatch({ type: "addBlock", acId: id, block: { id: uid(), ...b } });
   const removeBlock = (id, bId) => dispatch({ type: "removeBlock", acId: id, blockId: bId });
   const saveAircraft = (ac) => dispatch({ type: "saveAircraft", ac });
@@ -1183,6 +1189,9 @@ function Board() {
               <ListChecks size={15} /> {checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`}
             </button>
           )}
+          {perm.guestlist && uiRole !== "viewer" && (
+            <button className="rb-icon-btn" title="Gästeliste & Ticketsuche" aria-label="Gästeliste & Ticketsuche" onClick={() => setShowGuests(true)}><Search size={19} /></button>
+          )}
           {perm.message && (
             <button className="rb-icon-btn" title="Nachricht an Helfer" onClick={() => setShowMessages(true)}><Megaphone size={19} /></button>
           )}
@@ -1272,6 +1281,7 @@ function Board() {
         <DetailModal ac={detail} fleet={fleetView} role={uiRole} perm={perm}
           onClose={() => setDetailId(null)}
           onBoard={() => board(detail.id)} onTakeoff={() => takeoff(detail.id)} onLand={() => land(detail.id)}
+          onUnboard={() => unboard(detail.id)} onUntakeoff={() => untakeoff(detail.id)} onUnland={() => unland(detail.id)}
           onCancel={(b) => cancelActive(detail.id, b)} onPull={(g) => pullToBriefingPrint(detail.id, g)}
           onPrint={(g) => printForBriefing(detail, g)}
           onRemove={(g) => removeBacklog(detail.id, g)} onReorder={(g, to) => reorderBacklog(detail.id, g, to)} onToggleAus={() => toggleAus(detail.id)}
@@ -1302,6 +1312,7 @@ function Board() {
           </div>
         );
       })()}
+      {showGuests && <GuestListModal fleet={fleetView} onOpen={(id) => { setShowGuests(false); setDetailId(id); }} onClose={() => setShowGuests(false)} />}
       {showPrintSetup && <PrintSetupModal isStation={isStation} devicePrint={devicePrint} defaultMode={printModeOf(cfg)} stationOnline={stationOnline}
         onChoose={(m) => {
           if (m === "isStation") { if (!isStation) setStation(true); }
@@ -1404,7 +1415,11 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
             );
           })()}
           {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {fmtHM(ub.s)}–{fmtHM(ub.e)}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
-          {ac.backlog.length > 0 && (
+          {ac.status === "aus" && ac.backlog.length > 0 ? (
+            <span className="rb-backlog-tag" style={{ color: RED, borderColor: RED + "88", fontWeight: 700 }} title="Flieger außer Betrieb – wartende Gruppen auf andere Flieger verschieben">
+              <AlertTriangle size={11} /> {ac.backlog.length} {ac.backlog.length === 1 ? "Gruppe" : "Gruppen"} umbuchen
+            </span>
+          ) : ac.backlog.length > 0 && (
             <span className="rb-backlog-tag" style={{ color: AMBER, borderColor: AMBER + "66" }}>
               Backlog {ac.backlog.length}
             </span>
@@ -2005,7 +2020,7 @@ function SeatingModal({ ac, group, onClose, onConfirm }) {
 /*  takt des Board-Ticks. Alles aus dem früheren Closure kommt daher  */
 /*  als Prop herein.                                                  */
 /* ================================================================== */
-function GroupRow({ g, isActive, canEditPassengers, ac, perm,
+function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntakeoff,
   onPrint, onMove, onSeating, onRemovePassenger, onBoard, onTakeoff, onLand, onCancel }) {
   const passengers = groupPassengers(g);
   return (
@@ -2080,6 +2095,12 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm,
         {isActive && perm.fly && ac.status === "luft" && (
           <button className="rb-go" onClick={onLand}><RotateCcw size={16} /> Gelandet · frei</button>
         )}
+        {isActive && onUnboard && perm.board && ac.status === "boarded" && (
+          <button className="rb-ghost rb-undo" title="Versehentlich auf „Geboarded“ gedrückt? Zurück ins Briefing." onClick={onUnboard}><Undo2 size={15} /> Zurück ins Briefing</button>
+        )}
+        {isActive && onUntakeoff && perm.fly && ac.status === "luft" && (
+          <button className="rb-ghost rb-undo" title="Versehentlich auf „Gestartet“ gedrückt? Zurück auf „Geboarded“." onClick={() => { if (confirm("Start zurücknehmen? Der Flieger steht dann wieder auf „Geboarded“.")) onUntakeoff(); }}><Undo2 size={15} /> Start zurücknehmen</button>
+        )}
       </div>
     </div>
   );
@@ -2088,7 +2109,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm,
 /* ================================================================== */
 /*  Detail Modal                                                      */
 /* ================================================================== */
-function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull,
+function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLand, onCancel, onPull, onUnboard, onUntakeoff, onUnland,
   onRemove, onReorder, onToggleAus, onAddBlock, onRemoveBlock, onRemovePassenger, onMoveGroup, onSetSeating, onPrint }) {
 
   const blocked = isBlockedNow(ac, Date.now());
@@ -2160,9 +2181,18 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
               <GroupRow g={a} isActive={true} canEditPassengers={perm.book && ac.status !== "luft"}
                 ac={ac} perm={perm}
                 onPrint={onPrint} onMove={setMoveFor} onSeating={setSeatFor} onRemovePassenger={onRemovePassenger}
-                onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} />
+                onBoard={onBoard} onTakeoff={onTakeoff} onLand={onLand} onCancel={onCancel} onUnboard={onUnboard} onUntakeoff={onUntakeoff} />
             </div>
-          ) : <div className="rb-empty2">Kein aktiver Flug.</div>}
+          ) : (
+            <>
+              <div className="rb-empty2">Kein aktiver Flug.</div>
+              {perm.fly && canUnland(ac, Date.now()) && (
+                <button className="rb-ghost rb-undo" style={{ marginTop: 8 }} onClick={() => { if (confirm(`Landung von ${ac.reg} zurücknehmen? Die Gruppe ist dann wieder „in der Luft“ und der Eintrag im Flugprotokoll wird entfernt.`)) onUnland(); }}>
+                  <Undo2 size={15} /> Landung zurücknehmen <em>(bis {fmtHM(ac.lastLanded.ts + UNDO_LAND_MS)})</em>
+                </button>
+              )}
+            </>
+          )}
         </div>
 
         <div className="rb-block">
@@ -3167,6 +3197,35 @@ function FleetTimes({ fleet, onApply }) {
 
 /* Checkliste für den Veranstaltungstag (nur Admin). Auto-Punkte prüft
    Airflow selbst, Hand-Punkte hakt der Admin ab – gültig für heute. */
+/* Gästeliste mit Suche – z. B. wenn jemand seine Ticketnummer verloren hat. */
+function GuestListModal({ fleet, onOpen, onClose }) {
+  const [q, setQ] = useState("");
+  const rows = guestListRows(fleet);
+  const hits = filterGuestRows(rows, q);
+  const shown = hits.slice(0, 200);
+  return (
+    <Modal onClose={onClose} title={`Gästeliste · ${rows.length} ${rows.length === 1 ? "Gast" : "Gäste"}`} wide>
+      <div className="rb-field">
+        <input autoFocus type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, Buchung oder Ticketnummer suchen …" aria-label="Gäste suchen" />
+      </div>
+      {rows.length === 0 && <div className="rb-empty2">Heute noch keine Gäste.</div>}
+      {rows.length > 0 && hits.length === 0 && <div className="rb-empty2">Kein Treffer für „{q}“.</div>}
+      {shown.length > 0 && (
+        <div className="rb-guest-list">
+          {shown.map((r, i) => (
+            <button key={i} className="rb-guest-row" onClick={() => onOpen(r.acId)} title={`${r.reg} öffnen`}>
+              <span className="rb-guest-name">{r.name || "–"}{r.child && <em> · Kind</em>}{r.group && r.group !== r.name && <em className="rb-guest-grp"> · {r.group}</em>}</span>
+              <span className="rb-ticket-chip">{r.ticket ? `#${r.ticket}` : "ohne Ticket"}</span>
+              <span className="rb-guest-where">{r.reg} · {GUEST_STATE_LABEL[r.state] || r.state}{r.state === "geflogen" && r.landTs ? ` ${fmtHM(r.landTs)}` : ""}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {hits.length > shown.length && <p className="rb-hint">{hits.length - shown.length} weitere – Suche genauer eingrenzen.</p>}
+    </Modal>
+  );
+}
+
 /* Wo druckt dieses Gerät? Jede:r stellt das für sich ein (im Browser
    gemerkt); ohne eigene Wahl gilt der Standard aus den Einstellungen. */
 function PrintSetupModal({ isStation, devicePrint, defaultMode, stationOnline, onChoose, onClose }) {
@@ -3579,6 +3638,13 @@ const CSS = `
 .rb-clock{font-family:var(--font-mono);font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
+.rb-guest-list{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto;}
+.rb-guest-row{display:grid;grid-template-columns:1fr auto;grid-template-areas:"name ticket" "where where";gap:2px 10px;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:9px 11px;color:var(--txt);cursor:pointer;font:inherit;}
+.rb-guest-name{grid-area:name;font-weight:600;}
+.rb-guest-name em{font-weight:400;color:var(--txt2);font-style:normal;}
+.rb-guest-row .rb-ticket-chip{grid-area:ticket;align-self:center;}
+.rb-guest-where{grid-area:where;font-size:12px;color:var(--txt2);}
+.rb-undo em{font-style:normal;color:var(--txt2);font-weight:400;}
 .rb-print-opts{display:flex;flex-direction:column;gap:8px;}
 .rb-print-opt{display:flex;gap:10px;align-items:flex-start;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:11px;padding:11px 12px;color:var(--txt);cursor:pointer;font:inherit;}
 .rb-print-opt.sel{border-color:#2FBF71;box-shadow:0 0 0 1px #2FBF71 inset;}
