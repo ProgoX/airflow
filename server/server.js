@@ -13,7 +13,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
+import { seedFleet, applyAction, earlyBriefMinOf, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { guestStatus } from "../src/guestStatus.js";
 import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages, ausMessageText } from "../src/messageLogic.js";
@@ -1322,6 +1322,8 @@ wss.on("connection", (ws, req) => {
     // Wer Gäste ins Briefing holt, steht an der Gruppe (freie Groundcrew erkennen).
     if (m.type === "pullToBriefing" || m.type === "startNow" || (m.type === "moveGroup" && m.toWhere === "active")) m.briefedBy = { id: u.id, username: u.username };
     else delete m.briefedBy;
+    // Nächste Gruppe vorab briefen: Vorlauf aus den Einstellungen, Zeit nach Serveruhr.
+    if (m.type === "pullToBriefing") { m.leadMin = earlyBriefMinOf(state.config); m.ts = Date.now(); }
     // Rückgängig-Fenster nach der Serveruhr, nicht nach der des Tablets.
     if (m.type === "unland" || m.type === "unboard" || m.type === "untakeoff") m.ts = Date.now();
     try {

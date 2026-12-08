@@ -107,6 +107,7 @@ export function bookingsWithSlots(fleet, nowMs) {
   for (const ac of fleet || []) {
     if (!ac) continue;
     if (ac.active) out.push({ ac, g: ac.active, where: "active", slotTs: ac.active.briefingTs || ac.cycleStartTs || null });
+    if (ac.next) out.push({ ac, g: ac.next, where: "next", slotTs: ac.next.briefingTs || null });
     const { backlogStarts } = slotTimes(ac, nowMs);
     (ac.backlog || []).forEach((g, i) => { if (g) out.push({ ac, g, where: "backlog", slotTs: backlogStarts[i] != null ? backlogStarts[i] : null }); });
   }
@@ -180,8 +181,9 @@ export function purgeSmsData(fleet, smsLog, cutoffTs) {
   const newFleet = (fleet || []).map((ac) => {
     if (!ac) return ac;
     const active = strip(ac.active);
+    const next = strip(ac.next);
     const backlog = (ac.backlog || []).map(strip);
-    return active === ac.active && backlog.every((g, i) => g === (ac.backlog || [])[i]) ? ac : { ...ac, active, backlog };
+    return active === ac.active && next === ac.next && backlog.every((g, i) => g === (ac.backlog || [])[i]) ? ac : { ...ac, active, ...(ac.next !== undefined ? { next } : {}), backlog };
   });
   const newLog = {};
   for (const [id, list] of Object.entries(smsLog || {})) {

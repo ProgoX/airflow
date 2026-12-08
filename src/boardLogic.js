@@ -4,7 +4,7 @@
  *  beide Seiten exakt gleich rechnen. Aktionen tragen ihre IDs/Zeiten
  *  bereits mit (clientseitig erzeugt) → deterministisch.
  * ================================================================== */
-import { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges } from "./slots.js";
+import { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges, earlyBriefFromMs } from "./slots.js";
 
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
@@ -100,7 +100,7 @@ export const DEFAULT_RIGHTS = {
    der Admin (siehe ADMIN_ONLY_ACTIONS) – unbekannte Aktionen niemand. */
 export const ACTION_CAP = {
   addBacklog: "book", startNow: "book", addPassenger: "book", removePassenger: "book", removeBacklog: "book",
-  pullToBriefing: "briefing", cancelActive: "briefing",
+  pullToBriefing: "briefing", cancelActive: "briefing", cancelNext: "briefing",
   board: "board", unboard: "board",
   takeoff: "fly", land: "fly", untakeoff: "fly", unland: "fly",
   toggleAus: "aus",
@@ -140,6 +140,7 @@ export const DEFAULT_CONFIG = {
   subtitle: "Open Airport Freiburg",
   eventName: "",
   backlogWarn: 3,   // Info-Symbol, sobald so viele Gruppen an einem Flieger warten
+  earlyBriefMin: 10, // nächste Gruppe schon briefen, so viele Minuten vor der geplanten Landung
   autoPrint: true,
   printMode: "local", // "local": auf dem eigenen Gerät · "station": an der Druckstation
   guestStatus: false, // öffentliche Gäste-Statusseite (/status) – standardmäßig aus
@@ -154,7 +155,7 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 // "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
-export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "guestStatus", "printMode", "privacyController", "privacyEmail", "privacySmsProvider"];
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "earlyBriefMin", "guestStatus", "printMode", "privacyController", "privacyEmail", "privacySmsProvider"];
 export const CONFIG_TEXT_MAX = 120;
 export const PRIVACY_CONTROLLER_MAX = 400;
 export const configValueOk = (k, v) => (k === "autoPrint" || k === "guestStatus" ? typeof v === "boolean"
@@ -162,7 +163,17 @@ export const configValueOk = (k, v) => (k === "autoPrint" || k === "guestStatus"
   : k === "privacyEmail" ? typeof v === "string" && (v === "" || /^[^\s@<>"]{1,64}@[^\s@<>"]{1,190}\.[a-z]{2,}$/i.test(v))
   : k === "printMode" ? v === "local" || v === "station"
   : k === "backlogWarn" ? Number.isInteger(v) && v >= 1 && v <= 50
+  : k === "earlyBriefMin" ? Number.isInteger(v) && v >= 0 && v <= 60
   : typeof v === "string" && v.length <= CONFIG_TEXT_MAX);
+/* Vorlauf fürs Briefen der nächsten Gruppe, während der Flieger fliegt (0 = erst ab geplanter Landung). */
+export const earlyBriefMinOf = (config) => (config && Number.isInteger(config.earlyBriefMin) && config.earlyBriefMin >= 0 && config.earlyBriefMin <= 60 ? config.earlyBriefMin : DEFAULT_CONFIG.earlyBriefMin);
+/* Darf jetzt die nächste Gruppe gebrieft werden (Flieger in der Luft)? */
+export function canBriefNext(ac, nowMs, leadMin) {
+  if (!ac || ac.status !== "luft" || !ac.active || ac.next || !(ac.backlog || []).length) return false;
+  const from = earlyBriefFromMs(ac, leadMin);
+  return from != null && Number.isFinite(nowMs) && nowMs >= from;
+}
+
 /* Ab wie vielen wartenden Gruppen ein Flieger als „voll“ markiert wird. */
 export const backlogWarnOf = (config) => (config && Number.isInteger(config.backlogWarn) && config.backlogWarn >= 1 ? config.backlogWarn : DEFAULT_CONFIG.backlogWarn);
 
@@ -250,7 +261,7 @@ export function applyConfig(config, a) {
 /* Slot-Zeiten (hmToMs, blockRanges, slotTimes) liegen in slots.js – Board,
    Auto-SMS und Gäste-Statusseite rechnen damit gleich. Hier re-exportiert,
    damit bestehende Importe aus boardLogic.js weiter funktionieren. */
-export { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges };
+export { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges, earlyBriefFromMs };
 
 // Nur feste Sperren: eine Sperre „nach der Landung“ wird erst mit der Landung aktiv.
 export const activeBlock = (ac, nowMs) => fixedBlockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
@@ -436,6 +447,7 @@ export function redactFleetForViewer(fleet) {
     return {
       ...rest,
       active: ac.active ? redactGroup(ac.active) : ac.active,
+      ...(ac.next ? { next: redactGroup(ac.next) } : {}),
       backlog: (ac.backlog || []).map(redactGroup),
       flightLog: (ac.flightLog || []).map((e) => {
         const { ticket, label, pax, ...r } = e || {}; // eslint-disable-line no-unused-vars
@@ -462,7 +474,7 @@ export function usedTickets(fleet, excludeGroupId) {
   const add = (t) => { const n = normTicket(t); if (n) used.add(n); };
   for (const ac of fleet || []) {
     if (!ac) continue;
-    for (const g of [ac.active, ...(ac.backlog || [])]) {
+    for (const g of [ac.active, ac.next, ...(ac.backlog || [])]) {
       if (g && g.id !== excludeGroupId) groupTickets(g).forEach(add);
     }
     for (const fl of ac.flightLog || []) String(fl && fl.ticket || "").split(",").forEach(add);
@@ -638,6 +650,13 @@ export function applyAction(fleet, a) {
       return a.group ? map(a.acId, (ac) => ({ ...ac, backlog: [...(ac.backlog || []), a.group] })) : fleet;
     case "pullToBriefing":
       return map(a.acId, (ac) => {
+        // Flieger noch in der Luft: nächste Gruppe schon briefen (ab Vorlauf vor der Landung).
+        if (canBriefNext(ac, a.ts, a.leadMin)) {
+          const bl = ac.backlog || [];
+          const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
+          if (!g) return ac;
+          return { ...ac, next: { ...g, briefingTs: a.ts, ...byOf(a) }, backlog: bl.filter((x) => x.id !== g.id) };
+        }
         if (!isFree(ac)) return ac;
         const bl = ac.backlog || [];
         const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
@@ -669,11 +688,12 @@ export function applyAction(fleet, a) {
           // Namen + Tickets für die Gästeliste („Ticket verloren“); Tagesabschluss löscht sie.
           pax: (a0.passengers || []).filter(Boolean).map((p) => ({ name: p.name || "", ticket: p.ticket || "" })),
         } : null;
+        const nx = ac.next || null;
         return {
-          ...ac, status: "frei", active: null, cycleStartTs: null,
+          ...ac, status: nx ? "briefing" : "frei", active: nx, next: null, cycleStartTs: nx ? (nx.briefingTs || entry && entry.landTs) : null,
           blocks: activateAfterLandingBlocks(ac.blocks, entry ? entry.landTs : (a.ts || Date.now())),
           // Für „Landung zurücknehmen“ (UNDO_LAND_MS lang): die ganze Gruppe.
-          lastLanded: a0 ? { group: a0, ts: entry.landTs, cycleStartTs: ac.cycleStartTs || null } : null,
+          lastLanded: a0 && !nx ? { group: a0, ts: entry.landTs, cycleStartTs: ac.cycleStartTs || null } : null,
           flights: (ac.flights || 0) + (a0 ? 1 : 0),
           guestsFlown: (ac.guestsFlown || 0) + (a0 ? (a0.guests || 0) : 0),
           childrenFlown: (ac.childrenFlown || 0) + (a0 ? ((a0.passengers || []).filter((p) => p && p.child).length) : 0),
@@ -689,12 +709,15 @@ export function applyAction(fleet, a) {
       });
     case "untakeoff":
       return map(a.acId, (ac) => {
-        if (!ac.active || ac.status !== "luft") return ac;
+        if (!ac.active || ac.status !== "luft" || ac.next) return ac;
         const { takeoffTs, ...g } = ac.active; // eslint-disable-line no-unused-vars
         return { ...ac, status: "boarded", active: g };
       });
     case "unland":
       return map(a.acId, (ac) => (canUnland(ac, a.ts) ? undoLanding(ac) : ac));
+    case "cancelNext":
+      // Schon gebriefte nächste Gruppe zurück an den Anfang der Warteliste.
+      return map(a.acId, (ac) => (ac.next ? { ...ac, next: null, backlog: [{ ...ac.next, briefingTs: undefined, briefedBy: undefined }, ...(ac.backlog || [])] } : ac));
     case "cancelActive":
       // Zurück in den Backlog nur aus Briefing/Geboarded; ein Flug in der Luft endet mit „land“.
       return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined, briefedBy: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
@@ -758,7 +781,7 @@ export function applyAction(fleet, a) {
       // Tagesabschluss: Buchungen, Sperren, Statistik & Protokoll löschen,
       // Flotte/W&B/Einstellungen aber behalten.
       return fleet.map((ac) => ({
-        ...ac, status: "frei", active: null, backlog: [], blocks: [], cycleStartTs: null, lastLanded: null,
+        ...ac, status: "frei", active: null, next: null, backlog: [], blocks: [], cycleStartTs: null, lastLanded: null,
         flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [],
       }));
     case "importFleet":

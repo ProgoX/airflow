@@ -21,7 +21,7 @@ export const CLAIM_TIMEOUT_MS = 2 * 60 * 1000;   // Station abgestürzt? Dann da
 function findGroup(fleet, acId, groupId) {
   const ac = (fleet || []).find((a) => a && a.id === acId);
   if (!ac) return null;
-  const g = ac.active && ac.active.id === groupId ? ac.active : (ac.backlog || []).find((x) => x && x.id === groupId);
+  const g = ac.active && ac.active.id === groupId ? ac.active : ac.next && ac.next.id === groupId ? ac.next : (ac.backlog || []).find((x) => x && x.id === groupId);
   return g ? { ac, g } : null;
 }
 

@@ -80,7 +80,7 @@ export function autoChecks({ fleet, config, smsStatus, stationOnline, now }) {
   const sod = startOfDay(now);
   const out = {};
 
-  const oldGroups = fl.flatMap((ac) => [ac.active, ...(ac.backlog || [])]).filter((g) => g && (g.createdTs || 0) < sod);
+  const oldGroups = fl.flatMap((ac) => [ac.active, ac.next, ...(ac.backlog || [])]).filter((g) => g && (g.createdTs || 0) < sod);
   const oldFlights = fl.flatMap((ac) => ac.flightLog || []).filter((e) => e && (e.landTs || e.takeoffTs || 0) < sod);
   out.clean = oldGroups.length || oldFlights.length
     ? { ok: false, info: `Noch vom Vortag: ${plural(oldGroups.length, "Buchung", "Buchungen")}, ${plural(oldFlights.length, "Flug", "Flüge")} – Tagesabschluss machen.` }

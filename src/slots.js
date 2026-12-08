@@ -45,6 +45,14 @@ export function earliestTakeoffMs(ac, nowMs) {
   return s;
 }
 
+/* Ab wann darf die nächste Gruppe gebrieft werden, während der Flieger
+   noch fliegt? leadMin Minuten vor der geplanten Landung (Start + Flugdauer). */
+export function earlyBriefFromMs(ac, leadMin) {
+  if (!ac || ac.status !== "luft" || !ac.active || !ac.active.takeoffTs) return null;
+  const lead = Number.isFinite(Number(leadMin)) && Number(leadMin) >= 0 ? Number(leadMin) : 10;
+  return ac.active.takeoffTs + flightMsOf(ac) - lead * 60000;
+}
+
 /* Erwartete Landung des aktiven Flugs (null ohne aktive Gruppe). */
 export function expectedLandingMs(ac, nowMs) {
   if (!ac || !ac.active) return null;
@@ -72,6 +80,8 @@ export function slotTimes(ac, nowMs) {
   const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
   let t = nowMs;
   if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
+  // Schon gebriefte nächste Gruppe (Flieger noch in der Luft) belegt den folgenden Umlauf.
+  if (ac.next) { t = clear(t); t += cycle; }
   const backlogStarts = [];
   for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
   return { backlogStarts, next: clear(t) };
