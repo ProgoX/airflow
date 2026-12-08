@@ -145,10 +145,10 @@ Standardbelegung (im Betrieb änderbar, siehe unten):
 | Rolle          | Darf |
 | -------------- | ---- |
 | **admin**      | alles, inkl. Flotte/W&B bearbeiten, Benutzerverwaltung, Zurücksetzen, Anwesenheitsliste |
-| **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte |
-| **groundcrew** | Flugstatus (Briefing → Geboarded → Start → Landung), außer Betrieb setzen, Beladeplan drucken – **kein** Buchen |
+| **dispatch**   | buchen, Passagiere bearbeiten, Flugstatus, Gruppen verschieben, Sitzverteilung ändern, Sperrzeiten, Anzeige-Texte, Gästeliste, freie Groundcrew sehen und anstupsen |
+| **groundcrew** | Gäste holen und briefen (auch schon die nächste Gruppe kurz vor der Landung), Geboarded, Schritte zurücknehmen, außer Betrieb setzen, Beladeplan drucken, Gästeliste – **kein** Buchen, **kein** Start/Landung (macht der Spotter) |
 | **spotter**    | nur Flugstatus „Gestartet“ und „Gelandet“ setzen – sonst nichts (kein Briefing, kein Buchen, kein außer Betrieb) |
-| **kasse**      | buchen (nur ins Backlog), Passagiere bearbeiten, Beladeplan drucken, SMS senden – **kein** Flugstatus, kein „Direkt: Briefing“ |
+| **kasse**      | buchen (nur ins Backlog, auch auf gerade gesperrte Flieger), Passagiere bearbeiten, Beladeplan drucken, SMS senden, Gästeliste – **kein** Flugstatus, kein „Direkt: Briefing“ |
 | **viewer**     | nur zusehen |
 
 **Rechte im Betrieb ändern:** Benutzerverwaltung → Reiter **Rechte** (nur Admin).
