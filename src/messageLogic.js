@@ -17,6 +17,12 @@ export function normalizeMessageInput(body) {
   if (typeof b.text !== "string" || !b.text.trim()) return { error: "Text fehlt" };
   const text = b.text.trim();
   if (text.length > MSG_TEXT_MAX) return { error: `Text zu lang (max. ${MSG_TEXT_MAX} Zeichen)` };
+  // An einzelne Konten (z. B. Groundcrew anstupsen): toIds statt Rollen.
+  if (Array.isArray(b.toIds)) {
+    const toIds = [...new Set(b.toIds.filter((x) => typeof x === "string" && x && x.length <= 64))].slice(0, 20);
+    if (!toIds.length) return { error: "Empfänger fehlen" };
+    return { text, roles: [], toIds };
+  }
   let roles;
   if (b.roles === "all") roles = [...MESSAGE_ROLES];
   else if (Array.isArray(b.roles)) roles = MESSAGE_ROLES.filter((r) => b.roles.includes(r));
@@ -44,8 +50,9 @@ export const pruneMessages = (messages, now) =>
 
 /* Wer soll eine Nachricht bekommen? Alle anmeldbaren Konten der Zielrollen,
    außer dem Absender selbst. users: [{ id, username, role }] */
+const isFor = (msg, u) => (Array.isArray(msg.toIds) && msg.toIds.length ? msg.toIds.includes(u.id) : msg.roles.includes(u.role));
 export const messageRecipients = (msg, users) =>
-  (users || []).filter((u) => u && msg.roles.includes(u.role) && u.id !== msg.fromId);
+  (users || []).filter((u) => u && isFor(msg, u) && u.id !== msg.fromId);
 
 /* Was ein Konto sieht:
    inbox – an seine Rolle gerichtet, noch nicht von ihm quittiert (Overlay)
@@ -54,7 +61,7 @@ export const messageRecipients = (msg, users) =>
 export function messagesFor(messages, user, canManage, users, now) {
   const list = pruneMessages(messages, now);
   const inbox = list
-    .filter((m) => !m.recalled && m.roles.includes(user.role) && m.fromId !== user.id && !(m.acks && m.acks[user.id]))
+    .filter((m) => !m.recalled && isFor(m, user) && m.fromId !== user.id && !(m.acks && m.acks[user.id]))
     .map((m) => ({ id: m.id, ts: m.ts, from: m.from, text: m.text }))
     .reverse(); // älteste zuerst quittieren
   const sent = canManage ? list.map((m) => {
@@ -62,6 +69,7 @@ export function messagesFor(messages, user, canManage, users, now) {
     const rec = messageRecipients(m, users);
     return {
       id: m.id, ts: m.ts, from: m.from, text: m.text, roles: m.roles,
+      toNames: Array.isArray(m.toIds) && m.toIds.length ? rec.map((u) => u.username) : null,
       recalled: m.recalled ? { by: m.recalled.by, ts: m.recalled.ts } : null,
       acked: rec.filter((u) => acks[u.id]).map((u) => ({ username: u.username, role: u.role, ts: acks[u.id].ts })),
       open: rec.filter((u) => !acks[u.id]).map((u) => ({ username: u.username, role: u.role })),
@@ -74,7 +82,7 @@ export function messagesFor(messages, user, canManage, users, now) {
    quittieren; eine zweite Quittung ändert nichts. */
 export function ackMessage(messages, id, user, now) {
   return (messages || []).map((m) => {
-    if (!m || m.id !== id || m.recalled || !m.roles.includes(user.role) || m.fromId === user.id) return m;
+    if (!m || m.id !== id || m.recalled || !isFor(m, user) || m.fromId === user.id) return m;
     if (m.acks && m.acks[user.id]) return m;
     return { ...m, acks: { ...(m.acks || {}), [user.id]: { ts: now } } };
   });

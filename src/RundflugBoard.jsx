@@ -13,6 +13,7 @@ import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } fro
 import { printModeOf, effectivePrintMode, CLAIM_TIMEOUT_MS } from "./printJobs.js";
 import { WA_START_TEXT } from "./waLogic.js";
 import { guestListRows, filterGuestRows, GUEST_STATE_LABEL } from "./guestList.js";
+import { crewStatus, readyAircraft, nudgeText } from "./crew.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
@@ -781,6 +782,8 @@ function Board() {
   const [view, setView] = useState("board"); // "board" | "bookings"
   const [theme, setTheme] = useState(() => { try { return localStorage.getItem("rb_theme") || "dark"; } catch (_) { return "dark"; } });
   const [presence, setPresence] = useState([]);
+  const [crewOnline, setCrewOnline] = useState([]);   // verbundene Groundcrew (nur Dispatch/Admin)
+  const [showCrew, setShowCrew] = useState(false);
   useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [rejected, setRejected] = useState(null);
@@ -901,6 +904,7 @@ function Board() {
             return;
           }
           if (m.type === "presence") { setPresence(m.users || []); return; }
+          if (m.type === "crew") { setCrewOnline(m.users || []); return; }
           // Konto muss erst das Passwort ändern: der Server schickt bis dahin
           // keinen Board-Stand (auch nach einem Neuladen der Seite).
           if (m.type === "mustChange") { setMustChange(true); return; }
@@ -1198,6 +1202,17 @@ function Board() {
               <ListChecks size={15} /> {checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`}
             </button>
           )}
+          {(uiRole === "admin" || uiRole === "dispatch") && !preview && (() => {
+            const cs = crewStatus(fleet, crewOnline);
+            const free = cs.filter((c) => !c.busy).length;
+            const waiting = readyAircraft(fleet, Date.now()).length;
+            const alert = free > 0 && waiting > 0;
+            return (
+              <button className={"rb-icon-btn rb-crew-btn" + (alert ? " alert" : "")} title={`Groundcrew: ${free} frei von ${cs.length} verbunden${alert ? ` · ${waiting} Flieger warten aufs Briefing` : ""}`} aria-label="Freie Groundcrew" onClick={() => setShowCrew(true)}>
+                <HardHat size={19} />{cs.length > 0 && <span className="rb-crew-count">{free}</span>}
+              </button>
+            );
+          })()}
           {perm.guestlist && uiRole !== "viewer" && (
             <button className="rb-icon-btn" title="Gästeliste & Ticketsuche" aria-label="Gästeliste & Ticketsuche" onClick={() => setShowGuests(true)}><Search size={19} /></button>
           )}
@@ -1321,6 +1336,7 @@ function Board() {
           </div>
         );
       })()}
+      {showCrew && <CrewModal fleet={fleet} crew={crewOnline} onClose={() => setShowCrew(false)} />}
       {showGuests && <GuestListModal fleet={fleetView} onOpen={(id) => { setShowGuests(false); setDetailId(id); }} onClose={() => setShowGuests(false)} />}
       {showPrintSetup && <PrintSetupModal isStation={isStation} devicePrint={devicePrint} defaultMode={printModeOf(cfg)} stationOnline={stationOnline}
         onChoose={(m) => {
@@ -2683,7 +2699,7 @@ function MessagesModal({ sent, onClose }) {
         {sent.length === 0 && <div className="rb-empty2">Noch keine Nachrichten.</div>}
         {sent.map((m) => (
           <div key={m.id} className={"rb-msg-row" + (m.recalled ? " rb-msg-recalled" : "")}>
-            <div className="rb-msg-top"><b>{fmtHM(m.ts)}</b> · {m.from} → {roleList(m.roles)}
+            <div className="rb-msg-top"><b>{fmtHM(m.ts)}</b> · {m.from} → {m.toNames ? m.toNames.join(", ") || "–" : roleList(m.roles)}
               <span className="rb-msg-count" style={{ color: m.open.length ? AMBER : STATUS.frei.color }}>{m.acked.length}/{m.acked.length + m.open.length} quittiert</span>
             </div>
             {m.recalled
@@ -3237,6 +3253,55 @@ function FleetTimes({ fleet, onApply }) {
 
 /* Checkliste für den Veranstaltungstag (nur Admin). Auto-Punkte prüft
    Airflow selbst, Hand-Punkte hakt der Admin ab – gültig für heute. */
+/* Freie Groundcrew: wer verbunden ist und gerade keine Gruppe im Briefing hat.
+   Dispatch/Admin kann einzelne anstupsen (Nachricht mit Quittung). */
+function CrewModal({ fleet, crew, onClose }) {
+  const now = Date.now();
+  const cs = crewStatus(fleet, crew);
+  const ready = readyAircraft(fleet, now);
+  const [acId, setAcId] = useState(ready[0] ? ready[0].id : "");
+  const [sent, setSent] = useState({});   // userId -> "ok" | Fehlertext
+  const [busyId, setBusyId] = useState(null);
+  const target = ready.find((a) => a.id === acId) || null;
+  const nudge = async (u) => {
+    setBusyId(u.id);
+    try {
+      const r = await apiFetch("/api/messages", { method: "POST", body: { text: nudgeText(target), toIds: [u.id] } });
+      const d = await r.json().catch(() => ({}));
+      setSent((s) => ({ ...s, [u.id]: r.ok ? "ok" : (d.error || `Fehler ${r.status}`) }));
+    } catch (_) { setSent((s) => ({ ...s, [u.id]: "Keine Verbindung zum Server." })); }
+    setBusyId(null);
+  };
+  return (
+    <Modal onClose={onClose} title={`Groundcrew · ${cs.filter((c) => !c.busy).length} frei`} accent={ROLE_META.groundcrew ? ROLE_META.groundcrew.color : undefined}>
+      <div className="rb-field">
+        <label>Auftrag beim Anstupsen</label>
+        <select value={acId} onChange={(e) => setAcId(e.target.value)}>
+          {ready.map((a) => <option key={a.id} value={a.id}>Gäste für {a.reg} holen ({a.backlog.length} wartend)</option>)}
+          <option value="">Nur „bitte beim Dispatch melden“</option>
+        </select>
+        <span className="rb-hint" style={{ margin: 0 }}>Text: „{nudgeText(target)}“</span>
+      </div>
+      {cs.length === 0 && <div className="rb-empty2">Gerade ist niemand von der Groundcrew verbunden.</div>}
+      <div className="rb-guest-list">
+        {cs.map((c) => (
+          <div key={c.id} className="rb-crew-row">
+            <span className={"rb-crew-dot" + (c.busy ? " busy" : "")} />
+            <span className="rb-guest-name">{c.username}
+              <em className="rb-guest-grp"> · {c.busy ? `Briefing ${c.busy.reg}${c.busy.since ? ` seit ${fmtHM(c.busy.since)}` : ""}` : "frei"}</em>
+            </span>
+            {sent[c.id] === "ok"
+              ? <span className="rb-hint" style={{ margin: 0, color: STATUS.frei.color }}><Check size={13} /> gesendet</span>
+              : <button className="rb-mini go" disabled={busyId === c.id} onClick={() => nudge(c)}><Send size={13} /> Anstupsen</button>}
+            {sent[c.id] && sent[c.id] !== "ok" && <span className="rb-hint" style={{ margin: 0, color: RED, flexBasis: "100%" }}>{sent[c.id]}</span>}
+          </div>
+        ))}
+      </div>
+      <p className="rb-hint">Beschäftigt ist, wer „Gäste holen“ gedrückt hat, bis die Gruppe auf „Geboarded“ steht. Ob die Nachricht quittiert wurde, steht unter „Nachricht an Helfer“.</p>
+    </Modal>
+  );
+}
+
 /* Gästeliste mit Suche – z. B. wenn jemand seine Ticketnummer verloren hat. */
 function GuestListModal({ fleet, onOpen, onClose }) {
   const [q, setQ] = useState("");
@@ -3679,6 +3744,13 @@ const CSS = `
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
 .rb-takeoff-hold{flex-basis:100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#F0506E;background:rgba(240,80,110,.08);border:1px solid rgba(240,80,110,.35);border-radius:9px;padding:7px 10px;font-size:13px;}
+.rb-crew-btn{position:relative;}
+.rb-crew-btn.alert{color:#F5A524;box-shadow:0 0 0 2px rgba(245,165,36,.55);}
+.rb-crew-count{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:#2FBF71;color:#06121c;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px;}
+.rb-crew-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:9px 11px;}
+.rb-crew-row .rb-guest-name{flex:1;}
+.rb-crew-dot{width:9px;height:9px;border-radius:50%;background:#2FBF71;flex:none;}
+.rb-crew-dot.busy{background:#F5A524;}
 .rb-guest-list{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto;}
 .rb-guest-row{display:grid;grid-template-columns:1fr auto;grid-template-areas:"name ticket" "where where";gap:2px 10px;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:9px 11px;color:var(--txt);cursor:pointer;font:inherit;}
 .rb-guest-name{grid-area:name;font-weight:600;}
