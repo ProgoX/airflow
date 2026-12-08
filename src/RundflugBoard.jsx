@@ -14,6 +14,7 @@ import { printModeOf, effectivePrintMode, CLAIM_TIMEOUT_MS } from "./printJobs.j
 import { WA_START_TEXT } from "./waLogic.js";
 import { guestListRows, filterGuestRows, GUEST_STATE_LABEL } from "./guestList.js";
 import { crewStatus, readyAircraft, nudgeText } from "./crew.js";
+import { buildTimeline, timelineTicks } from "./timeline.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
@@ -2772,27 +2773,33 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   const nowMs = Date.now();
   const [drag, setDrag] = useState(null);       // { acId, groupId }
   const [dragOver, setDragOver] = useState(null);
+  const scrollRef = useRef(null);
+  const [boxW, setBoxW] = useState(900);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBoxW(el.clientWidth || 900));
+    ro.observe(el); setBoxW(el.clientWidth || 900);
+    return () => ro.disconnect();
+  }, []);
   const kindMeta = {
     luft: { label: "in der Luft", color: STATUS.luft.color },
     briefing: { label: "Briefing", color: STATUS.briefing.color },
     boarded: { label: "Geboarded", color: STATUS.boarded.color },
+    next: { label: "nächste · Briefing", color: STATUS.briefing.color },
     backlog: { label: "wartet", color: AMBER },
   };
-  const lanes = fleet.map((ac) => {
-    const items = [];
-    if (ac.active) {
-      const kind = ac.status === "luft" ? "luft" : ac.status === "boarded" ? "boarded" : "briefing";
-      const when = kind === "luft" && ac.active.takeoffTs ? `seit ${elapsed(ac.active.takeoffTs)} min` : "jetzt";
-      items.push({ g: ac.active, kind, when });
-    }
-    const starts = slotTimes(ac, nowMs).backlogStarts;
-    (ac.backlog || []).forEach((g, i) => {
-      const t = starts[i];
-      items.push({ g, kind: "backlog", bi: i, when: ac.status === "aus" ? "–" : t == null ? "" : t <= nowMs + 60000 ? "jetzt" : `ca. ${fmtHM(t)}` });
-    });
-    return { ac, items };
-  });
-  const total = lanes.reduce((n, l) => n + l.items.length, 0);
+  const tl = buildTimeline(fleet, nowMs);
+  /* Maßstab: die ganze Achse passt in die Breite (alles immer sichtbar).
+     Erst wenn Karten zu schmal würden, wird waagerecht gescrollt. */
+  const headW = boxW < 640 ? 92 : 150;
+  const spanMin = Math.max(15, (tl.end - tl.start) / 60000);
+  const pxPerMin = Math.min(8, Math.max(2.5, (boxW - headW - 16) / spanMin));
+  const trackW = Math.round(spanMin * pxPerMin);
+  const x = (t) => ((t - tl.start) / 60000) * pxPerMin;
+  const ticks = timelineTicks(tl.start, tl.end, pxPerMin);
+  const total = tl.lanes.reduce((n, l) => n + l.items.length, 0);
+  const nowX = x(nowMs);
   return (
     <main className="rb-bookings">
       <div className="rb-bookings-bg" aria-hidden="true">
@@ -2800,64 +2807,89 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
           <div key={ac.id} className="rb-bg-plane"><PlaneIcon size={40} strokeWidth={1} /><span>{ac.reg}</span></div>
         ))}
       </div>
-      <div className="rb-bookings-inner">
-        <h2 className="rb-bookings-title">Buchungen <em>({total})</em></h2>
-        <div className="rb-lanes">
-          {lanes.map(({ ac, items }) => {
-            const st = isBlockedNow(ac, nowMs) ? STATUS.gesperrt : STATUS[ac.status] || STATUS.frei;
-            return (
-              <section key={ac.id} className="rb-lane">
-                <button className="rb-lane-head" onClick={() => onOpen(ac.id)} style={{ borderColor: st.color + "66" }}>
-                  <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
-                  <span className="rb-lane-type">{ac.type}</span>
-                  <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
-                  <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}
-                    {(ac.backlog || []).length >= backlogWarn && <span className="rb-backlog-info" title={`Schon ${ac.backlog.length} Gruppen warten (Hinweis ab ${backlogWarn})`}><Info size={13} /></span>}
-                  </span>
-                </button>
-                <div className="rb-lane-track">
-                  {items.length === 0 && <div className="rb-lane-empty">{ac.status === "aus" ? "außer Betrieb" : "keine Buchungen"}</div>}
-                  {items.map(({ g, kind, when, bi }, i) => {
-                    const m = kindMeta[kind];
-                    const movable = canReorder && kind === "backlog";
-                    const n = (ac.backlog || []).length;
-                    return (
-                      <div key={g.id || i} role="button" tabIndex={0}
-                        className={"rb-booking-card rb-lane-card" + (dragOver === g.id ? " rb-drop" : "")}
-                        style={{ borderColor: m.color + "66" }}
-                        onClick={() => onOpen(ac.id)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(ac.id); }}
-                        draggable={movable}
-                        onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", g.id); setDrag({ acId: ac.id, groupId: g.id }); }}
-                        onDragEnd={() => { setDrag(null); setDragOver(null); }}
-                        onDragOver={(e) => { if (movable && drag && drag.acId === ac.id && drag.groupId !== g.id) { e.preventDefault(); setDragOver(g.id); } }}
-                        onDragLeave={() => setDragOver((x) => (x === g.id ? null : x))}
-                        onDrop={(e) => { e.preventDefault(); if (drag && drag.acId === ac.id && drag.groupId !== g.id) onReorder(ac.id, drag.groupId, bi); setDrag(null); setDragOver(null); }}>
-                        <div className="rb-booking-head">
-                          <span className="rb-lane-pos">{i + 1}</span>
-                          <span className="rb-lane-when">{when}</span>
-                          <span className="rb-booking-status" style={{ background: m.color }}>{m.label}</span>
-                        </div>
-                        <span className="rb-grp-name">{g.label || g.name || "Gruppe"}</span>
-                        <div className="rb-booking-meta">
-                          <span><Users size={12} /> {g.guests} {g.guests === 1 ? "Gast" : "Gäste"}</span>
-                          {g.ticket && <span>#{g.ticket}</span>}
-                          <SmsChip g={g} />
-                        </div>
-                        {movable && n > 1 && (
-                          <div className="rb-order rb-order-row" onClick={(e) => e.stopPropagation()}>
-                            <button className="rb-order-btn" title="Früher" aria-label="Früher" disabled={bi === 0} onClick={() => onReorder(ac.id, g.id, bi - 1)}><ChevronLeft size={14} /></button>
-                            <GripVertical size={14} className="rb-grip" aria-hidden="true" />
-                            <button className="rb-order-btn" title="Später" aria-label="Später" disabled={bi === n - 1} onClick={() => onReorder(ac.id, g.id, bi + 1)}><ChevronRight size={14} /></button>
+      <div className="rb-bookings-inner rb-tl-inner">
+        <h2 className="rb-bookings-title">Buchungen <em>({total}) · {fmtHM(tl.start)}–{fmtHM(tl.end)}</em></h2>
+        <div className="rb-tl-scroll" ref={scrollRef}>
+          <div className="rb-tl" style={{ width: headW + trackW + 8 }}>
+            <div className="rb-tl-axis" style={{ marginLeft: headW, width: trackW }}>
+              {ticks.map((t) => <span key={t} className="rb-tl-tick" style={{ left: x(t) }}>{fmtHM(t)}</span>)}
+              <span className="rb-tl-nowlbl" style={{ left: nowX }}>jetzt</span>
+            </div>
+            {tl.lanes.map(({ ac, items, blocks, paused }) => {
+              const st = isBlockedNow(ac, nowMs) ? STATUS.gesperrt : STATUS[ac.status] || STATUS.frei;
+              const timed = items.filter((it) => it.s != null);
+              const untimed = items.filter((it) => it.s == null);
+              const n = (ac.backlog || []).length;
+              return (
+                <section key={ac.id} className="rb-tl-lane">
+                  <button className="rb-lane-head rb-tl-head" onClick={() => onOpen(ac.id)} style={{ width: headW, borderColor: st.color + "66" }}>
+                    <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
+                    <span className="rb-lane-type">{ac.type}</span>
+                    <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
+                    <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}
+                      {n >= backlogWarn && <span className="rb-backlog-info" title={`Schon ${n} Gruppen warten (Hinweis ab ${backlogWarn})`}><Info size={13} /></span>}
+                    </span>
+                  </button>
+                  <div className={"rb-tl-track" + (blocks.length ? " has-blocks" : "")} style={{ width: trackW }}>
+                    {ticks.map((t) => <span key={t} className="rb-tl-grid" style={{ left: x(t) }} />)}
+                    <span className="rb-tl-now" style={{ left: nowX }} />
+                    {paused && <div className="rb-tl-paused">außer Betrieb{untimed.length ? ` · ${untimed.length} ${untimed.length === 1 ? "Gruppe wartet" : "Gruppen warten"} – umbuchen` : ""}</div>}
+                    {!paused && items.length === 0 && blocks.length === 0 && <div className="rb-lane-empty rb-tl-empty">keine Buchungen</div>}
+                    {timed.map(({ g, kind, s, e, bi }, i) => {
+                      const m = kindMeta[kind];
+                      const movable = canReorder && kind === "backlog";
+                      const w = Math.max(28, x(e) - x(s) - 4);
+                      const roomy = w >= 150;
+                      return (
+                        <div key={g.id || i} role="button" tabIndex={0}
+                          className={"rb-booking-card rb-tl-card" + (dragOver === g.id ? " rb-drop" : "") + (w < 90 ? " tiny" : "")}
+                          style={{ left: x(s) + 2, width: w, borderColor: m.color + "88", background: `linear-gradient(90deg, ${m.color}22, var(--panel) 70%)` }}
+                          title={`${g.label || g.name || "Gruppe"} · ${fmtHM(s)}–${fmtHM(e)} · ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.ticket ? ` · #${g.ticket}` : ""} · ${m.label}`}
+                          onClick={() => onOpen(ac.id)} onKeyDown={(ev) => { if (ev.key === "Enter") onOpen(ac.id); }}
+                          draggable={movable}
+                          onDragStart={(ev) => { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", g.id); setDrag({ acId: ac.id, groupId: g.id }); }}
+                          onDragEnd={() => { setDrag(null); setDragOver(null); }}
+                          onDragOver={(ev) => { if (movable && drag && drag.acId === ac.id && drag.groupId !== g.id) { ev.preventDefault(); setDragOver(g.id); } }}
+                          onDragLeave={() => setDragOver((v) => (v === g.id ? null : v))}
+                          onDrop={(ev) => { ev.preventDefault(); if (drag && drag.acId === ac.id && drag.groupId !== g.id) onReorder(ac.id, drag.groupId, bi); setDrag(null); setDragOver(null); }}>
+                          <div className="rb-booking-head">
+                            <span className="rb-lane-when">{fmtHM(s)}</span>
+                            {roomy && <span className="rb-booking-status" style={{ background: m.color }}>{m.label}</span>}
                           </div>
-                        )}
+                          <span className="rb-grp-name">{g.label || g.name || (g.passengers && g.passengers[0] && g.passengers[0].name) || "Gruppe"}</span>
+                          {w >= 90 && (
+                            <div className="rb-booking-meta">
+                              <span><Users size={12} /> {g.guests}</span>
+                              {roomy && g.ticket && <span>#{g.ticket}</span>}
+                              {roomy && <SmsChip g={g} />}
+                              {movable && n > 1 && roomy && (
+                            <div className="rb-order rb-order-row" onClick={(ev) => ev.stopPropagation()}>
+                              <button className="rb-order-btn" title="Früher" aria-label="Früher" disabled={bi === 0} onClick={() => onReorder(ac.id, g.id, bi - 1)}><ChevronLeft size={14} /></button>
+                              <GripVertical size={14} className="rb-grip" aria-hidden="true" />
+                              <button className="rb-order-btn" title="Später" aria-label="Später" disabled={bi === n - 1} onClick={() => onReorder(ac.id, g.id, bi + 1)}><ChevronRight size={14} /></button>
+                            </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {blocks.map((b) => (
+                      <div key={b.id} className={"rb-tl-block" + (b.afterLanding ? " planned" : "")}
+                        style={{ left: x(b.s) + 1, width: Math.max(14, x(b.e) - x(b.s) - 2) }}
+                        title={`Sperre ${fmtHM(b.s)}–${fmtHM(b.e)}${b.afterLanding ? " (nach der Landung, voraussichtlich)" : ""}${b.reason ? ` · ${b.reason}` : ""}`}>
+                        <Power size={10} /> <span>{fmtHM(b.s)}–{fmtHM(b.e)}{b.reason ? ` · ${b.reason}` : ""}</span>
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         </div>
+        <p className="rb-hint rb-tl-legend">
+          <span style={{ color: STATUS.briefing.color }}>■</span> Briefing · <span style={{ color: STATUS.boarded.color }}>■</span> Geboarded · <span style={{ color: STATUS.luft.color }}>■</span> in der Luft · <span style={{ color: AMBER }}>■</span> wartet · <span style={{ color: RED }}>▨</span> Sperre · Balken = ein Umlauf, Zeiten wie auf den Kacheln.
+        </p>
       </div>
     </main>
   );
@@ -3722,6 +3754,35 @@ const CSS = `
 .rb-lane-pos{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--txt2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;}
 .rb-lane-when{font-family:var(--font-mono);font-size:12.5px;font-weight:700;}
 .rb-lane-empty{align-self:center;font-size:12.5px;color:var(--txt3);padding:0 6px;}
+.rb-tl-inner{max-width:none;}
+.rb-tl-scroll{overflow-x:auto;padding-bottom:6px;}
+.rb-tl{position:relative;display:flex;flex-direction:column;gap:10px;}
+.rb-tl-axis{position:relative;height:18px;border-bottom:1px solid var(--line);}
+.rb-tl-tick{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:10.5px;color:var(--txt2);white-space:nowrap;}
+.rb-tl-nowlbl{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:10px;font-weight:700;color:#F0506E;background:var(--bg,#0E1822);padding:0 3px;border-radius:4px;}
+.rb-tl-lane{display:flex;align-items:stretch;}
+.rb-tl-head{position:sticky;left:0;z-index:3;flex:none;}
+.rb-tl-track{position:relative;flex:none;height:100px;margin-left:8px;background:color-mix(in srgb, var(--panel) 55%, transparent);border:1px solid var(--line);border-radius:12px;}
+.rb-tl-track.has-blocks{height:126px;}
+.rb-tl-grid{position:absolute;top:0;bottom:0;width:1px;background:var(--line);opacity:.6;}
+.rb-tl-now{position:absolute;top:-4px;bottom:-4px;width:2px;background:#F0506E;z-index:2;border-radius:1px;}
+.rb-tl-card{position:absolute;top:6px;height:88px;padding:6px 8px;gap:4px;overflow:hidden;z-index:1;}
+.rb-tl-card > *{flex:none;}
+.rb-booking-card.rb-tl-card{padding:6px 8px;gap:4px;}
+.rb-booking-card.rb-tl-card.tiny{padding:6px 4px;}
+.rb-tl-card .rb-grp-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;}
+.rb-tl-card .rb-lane-when{font-size:11.5px;}
+.rb-tl-card.tiny{padding:6px 4px;}
+.rb-tl-card .rb-booking-meta{flex-wrap:nowrap;align-items:center;gap:8px;}
+.rb-tl-card .rb-order-row{margin-left:auto;flex:none;gap:2px;}
+.rb-tl-card .rb-order-btn{width:22px;height:20px;min-height:0;padding:0;}
+.rb-tl-block{position:absolute;bottom:5px;height:20px;display:flex;align-items:center;gap:4px;padding:0 6px;border-radius:6px;font-size:10.5px;font-weight:600;color:#F0506E;border:1px solid rgba(240,80,110,.55);background:repeating-linear-gradient(135deg,rgba(240,80,110,.22) 0 6px,rgba(240,80,110,.08) 6px 12px);overflow:hidden;white-space:nowrap;z-index:1;}
+.rb-tl-block.planned{border-style:dashed;}
+.rb-tl-block span{overflow:hidden;text-overflow:ellipsis;}
+.rb-tl-paused{position:absolute;inset:6px;display:flex;align-items:center;justify-content:center;border-radius:9px;font-size:12.5px;font-weight:700;color:var(--txt2);background:repeating-linear-gradient(135deg,rgba(255,255,255,.04) 0 8px,transparent 8px 16px);}
+.rb-tl-empty{position:absolute;left:12px;top:50%;transform:translateY(-50%);}
+.rb-tl-legend{margin-top:10px;}
+@media (max-width:640px){.rb-tl-head .rb-lane-type,.rb-tl-head .rb-lane-count{display:none;}.rb-tl-lane .rb-tl-head{padding:8px;flex-direction:column;align-items:flex-start;}}
 @media (max-width:640px){.rb-lane{flex-direction:column;}.rb-lane-head{flex:none;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;width:100%;}.rb-lane-count{margin:0 0 0 auto;}}
 .rb-booking-card{text-align:left;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:13px;padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;}
 .rb-order{display:flex;flex-direction:column;align-items:center;gap:2px;margin-right:8px;color:var(--txt3);}
@@ -3792,7 +3853,7 @@ const CSS = `
 .rb-stat-val{font-family:var(--font-mono);font-weight:700;font-size:17px;line-height:1;}
 .rb-stat-lbl{font-size:11px;color:var(--txt2);letter-spacing:.03em;}
 .rb-stat-lbl em{color:var(--txt3);font-style:normal;}
-.rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;}
+.rb-actions{display:flex;gap:10px;margin-left:auto;align-items:center;flex-wrap:wrap;justify-content:flex-end;min-width:0;}
 .rb-clock{font-family:var(--font-mono);font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
@@ -3822,6 +3883,7 @@ const CSS = `
 .rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);}
 .rb-conn-lbl{letter-spacing:.02em;}
 .rb-viewas{width:auto;padding:7px 10px;font-size:12.5px;border-radius:9px;}
+.rb-actions .rb-viewas{width:auto;flex:none;max-width:220px;}
 .rb-role-chip-as{font-style:normal;font-weight:600;opacity:.85;}
 .rb-preview-band{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 16px 0;padding:9px 14px;border-radius:11px;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.45);color:var(--txt);font-size:13.5px;}
 .rb-preview-band .rb-mini{margin-left:auto;}
