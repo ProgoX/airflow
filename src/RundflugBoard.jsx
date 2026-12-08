@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useContext, createCont
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
   Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Plane as PlaneIcon } from "lucide-react";
-import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
+import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, takeoffBlockedUntil, fixedBlockRanges, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
@@ -186,7 +186,7 @@ const REJECT_TEXT = {
   mustChangePassword: "Erst das Passwort ändern, dann sind Aktionen möglich.",
   error: "Die Aktion konnte nicht ausgeführt werden. Der Stand wurde vom Server neu geladen.",
   duplicateTicket: "Eine Ticketnummer ist bereits vergeben. Die Buchung wurde nicht gespeichert.",
-  blocked: "Der Flieger ist gerade gesperrt (z. B. Tanken) – erst nach der Sperre wieder möglich.",
+  blocked: "Der Flieger ist gerade gesperrt (z. B. Tanken) – erst nach der Sperre wieder möglich. Ein Start, der in eine Sperre fliegen würde, geht erst nach der Sperre.",
   invalid: "Die Aktion enthielt ungültige Daten und wurde nicht gespeichert. Der Stand wurde vom Server neu geladen.",
   preview: "In der Vorschau sind Aktionen gesperrt – erst „Vorschau beenden“, dann als Admin ausführen.",
 };
@@ -273,6 +273,15 @@ const elapsed = (ts) => { const s = Math.max(0, Math.floor((Date.now() - ts) / 1
 const wPct = (w, mtow) => (mtow > 0 ? (w / mtow) * 100 : 0);
 const fmtHM = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const upcomingBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => b.s > nowMs) || null;
+/* Gruppe im Briefing/Geboarded, deren Flug in eine Sperre laufen würde:
+   { until, block } – Start erst ab „until“. Sonst null. */
+function takeoffHold(ac, nowMs) {
+  if (!ac || !ac.active || (ac.status !== "briefing" && ac.status !== "boarded")) return null;
+  const until = takeoffBlockedUntil(ac, nowMs);
+  if (!until) return null;
+  const block = fixedBlockRanges(ac, nowMs).filter((b) => b.e <= until).pop() || null;
+  return { until, block };
+}
 
 /* slotTimes/blockRanges/hmToMs liegen in slots.js (der Server braucht
    sie für Auto-SMS und Gäste-Statusseite). nextSlotMs() ist der Sonderfall „nur die freie Zeit". */
@@ -1255,7 +1264,7 @@ function Board() {
                 if (isBlockedNow(ac, Date.now())) return;
                 if (ac.status === "frei" && ac.backlog.length) { if (perm.briefing) pullToBriefingPrint(ac.id); return; }
                 if (perm.board && ac.status === "briefing") return board(ac.id);
-                if (perm.fly && ac.status === "boarded") return takeoff(ac.id);
+                if (perm.fly && ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); if (h) { setRejected(`${ac.reg}: Start erst ab ${fmtHM(h.until)} – der Flug würde in die Sperre ${h.block ? `${fmtHM(h.block.s)}–${fmtHM(h.block.e)}` : ""} laufen.`); return; } return takeoff(ac.id); }
                 if (perm.fly && ac.status === "luft") return land(ac.id);
                 if (perm.aus && ac.status === "aus") return toggleAus(ac.id);
               }} />
@@ -1349,7 +1358,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
   if (blocked) { /* gesperrt: kein Schritt möglich, bis die Sperre endet */ }
   else if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
   else if (ac.status === "briefing") { actionLabel = "Geboarded"; ActionIcon = Check; }
-  else if (ac.status === "boarded") { actionLabel = "Gestartet"; ActionIcon = Plane; }
+  else if (ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); actionLabel = h ? `Start ab ${fmtHM(h.until)}` : "Gestartet"; ActionIcon = h ? Clock : Plane; }
   else if (ac.status === "luft") { actionLabel = "Gelandet"; ActionIcon = RotateCcw; }
   else if (ac.status === "aus") { actionLabel = "In Betrieb"; ActionIcon = Power; }
 
@@ -1414,7 +1423,8 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn }) {
               </span>
             );
           })()}
-          {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {fmtHM(ub.s)}–{fmtHM(ub.e)}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
+          {(() => { const h = takeoffHold(ac, Date.now()); return h ? <span className="rb-blocktag" style={{ color: RED, borderColor: RED + "88" }} title="Der Flug würde in eine Sperre laufen – Gäste können gebrieft werden, gestartet wird erst danach."><AlertTriangle size={10} /> Start erst ab {fmtHM(h.until)}</span> : null; })()}
+          {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {ub.afterLanding ? `nach Landung ${ub.min} min` : `${fmtHM(ub.s)}–${fmtHM(ub.e)}`}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
           {ac.status === "aus" && ac.backlog.length > 0 ? (
             <span className="rb-backlog-tag" style={{ color: RED, borderColor: RED + "88", fontWeight: 700 }} title="Flieger außer Betrieb – wartende Gruppen auf andere Flieger verschieben">
               <AlertTriangle size={11} /> {ac.backlog.length} {ac.backlog.length === 1 ? "Gruppe" : "Gruppen"} umbuchen
@@ -2082,13 +2092,18 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
             <ArrowLeftRight size={14} /> Verschieben
           </button>
         )}
+        {isActive && (() => { const h = takeoffHold(ac, Date.now()); return h ? (
+          <div className="rb-takeoff-hold" role="note">
+            <AlertTriangle size={14} /> Start erst ab <b>{fmtHM(h.until)}</b>{h.block && <> – Sperre {fmtHM(h.block.s)}–{fmtHM(h.block.e)}{h.block.reason ? ` (${h.block.reason})` : ""}</>}. Gäste beim Briefing darauf hinweisen.
+          </div>
+        ) : null; })()}
         {/* Briefing → Geboarded (Groundcrew) → Gestartet (auch Spotter) */}
         {isActive && perm.board && ac.status === "briefing" && (
           <button className="rb-go" onClick={onBoard}><Check size={16} /> Geboarded</button>
         )}
-        {isActive && perm.fly && ac.status === "boarded" && (
-          <button className="rb-go" onClick={onTakeoff}><Plane size={16} /> Gestartet</button>
-        )}
+        {isActive && perm.fly && ac.status === "boarded" && (() => { const h = takeoffHold(ac, Date.now()); return (
+          <button className="rb-go" disabled={!!h} title={h ? "Der Flug würde in eine Sperre laufen – Start erst danach." : ""} onClick={onTakeoff}>{h ? <><Clock size={16} /> Start ab {fmtHM(h.until)}</> : <><Plane size={16} /> Gestartet</>}</button>
+        ); })()}
         {isActive && perm.briefing && (ac.status === "briefing" || ac.status === "boarded") && (
           <button className="rb-ghost" onClick={() => onCancel(true)}>Zurück in Backlog</button>
         )}
@@ -2141,6 +2156,15 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
     setBError("");
   };
   const [bMin, setBMin] = useState("");
+  // Sperre „nach der Landung“: beginnt automatisch mit „Gelandet“ (z. B. Pilot meldet Tankstopp aus der Luft).
+  const [laMin, setLaMin] = useState("15");
+  const addAfterLanding = () => {
+    const n = Math.round(Number(laMin));
+    if (!(n >= 1 && n <= 600)) { setBError("Bitte eine Dauer von 1 bis 600 Minuten angeben."); return; }
+    onAddBlock({ afterLanding: true, min: n, reason: bReason.trim() || "nach Landung" });
+    setBReason("");
+    setBError("");
+  };
   // Schnell-Sperre ab jetzt: Grund aus dem Feld, sonst wie bisher „+N min“.
   const quickBlock = (min) => {
     const n = Math.round(Number(min));
@@ -2236,13 +2260,22 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
         {perm.blocks && (
           <div className="rb-block">
             <h4>Sperrzeiten</h4>
-            {ranges.length === 0 && <div className="rb-empty2">Keine Sperrzeiten.</div>}
+            {ranges.length === 0 && !(ac.blocks || []).some((b) => b && b.afterLanding) && <div className="rb-empty2">Keine Sperrzeiten.</div>}
+            {!a && (ac.blocks || []).filter((b) => b && b.afterLanding).map((b) => (
+              <div key={b.id} className="rb-bl-row">
+                <div className="rb-bl-info">
+                  <span className="rb-grp-name">Nach der nächsten Landung · {b.min} min</span>
+                  <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
+                </div>
+                <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
+              </div>
+            ))}
             {ranges.map((b) => {
               const isNow = Date.now() >= b.s && Date.now() < b.e;
               return (
                 <div key={b.id} className="rb-bl-row" style={isNow ? { borderColor: RED + "66" } : undefined}>
                   <div className="rb-bl-info">
-                    <span className="rb-grp-name" style={{ color: isNow ? RED : undefined }}>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</span>
+                    <span className="rb-grp-name" style={{ color: isNow ? RED : undefined }}>{b.afterLanding ? <>Nach der Landung · {b.min} min <em style={{ fontStyle: "normal", color: "var(--txt2)", fontWeight: 400 }}>(voraussichtl. {fmtHM(b.s)}–{fmtHM(b.e)})</em></> : <>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</>}</span>
                     <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
                   </div>
                   <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
@@ -2264,6 +2297,13 @@ function DetailModal({ ac, fleet, role, perm, onClose, onBoard, onTakeoff, onLan
                 <button className="rb-mini" title="Ab jetzt so viele Minuten sperren" onClick={() => quickBlock(bMin)}>+ min</button>
               </span>
             </div>
+            {a && (
+              <div className="rb-blockform">
+                <span className="rb-hint" style={{ margin: 0 }}>Nach der Landung sperren:</span>
+                <input type="number" min="1" max="600" inputMode="numeric" value={laMin} onChange={(e) => setLaMin(e.target.value)} placeholder="Min" aria-label="Minuten nach der Landung" style={{ width: 70 }} />
+                <button className="rb-mini go" title="Sperre beginnt automatisch, sobald der Flieger gelandet ist" onClick={addAfterLanding}><Plus size={14} /> nach Landung</button>
+              </div>
+            )}
             <div className="rb-reason-chips">
               {["Tanken", "Pause", "Pilotenwechsel", "Technik"].map((r) => (
                 <button key={r} className={"rb-chip" + (bReason === r ? " on" : "")} onClick={() => setBReason(bReason === r ? "" : r)}>{r}</button>
@@ -3638,6 +3678,7 @@ const CSS = `
 .rb-clock{font-family:var(--font-mono);font-weight:700;font-size:22px;color:var(--txt);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 16px;letter-spacing:.06em;display:inline-flex;align-items:baseline;gap:6px;}
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
+.rb-takeoff-hold{flex-basis:100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#F0506E;background:rgba(240,80,110,.08);border:1px solid rgba(240,80,110,.35);border-radius:9px;padding:7px 10px;font-size:13px;}
 .rb-guest-list{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto;}
 .rb-guest-row{display:grid;grid-template-columns:1fr auto;grid-template-areas:"name ticket" "where where";gap:2px 10px;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:9px 11px;color:var(--txt);cursor:pointer;font:inherit;}
 .rb-guest-name{grid-area:name;font-weight:600;}
