@@ -4,7 +4,7 @@
  *  beide Seiten exakt gleich rechnen. Aktionen tragen ihre IDs/Zeiten
  *  bereits mit (clientseitig erzeugt) → deterministisch.
  * ================================================================== */
-import { hmToMs, blockRanges, slotTimes } from "./slots.js";
+import { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges } from "./slots.js";
 
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
@@ -250,9 +250,10 @@ export function applyConfig(config, a) {
 /* Slot-Zeiten (hmToMs, blockRanges, slotTimes) liegen in slots.js – Board,
    Auto-SMS und Gäste-Statusseite rechnen damit gleich. Hier re-exportiert,
    damit bestehende Importe aus boardLogic.js weiter funktionieren. */
-export { hmToMs, blockRanges, slotTimes };
+export { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges };
 
-export const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
+// Nur feste Sperren: eine Sperre „nach der Landung“ wird erst mit der Landung aktiv.
+export const activeBlock = (ac, nowMs) => fixedBlockRanges(ac, nowMs).find((b) => nowMs >= b.s && nowMs < b.e) || null;
 
 /* Ein freier Flieger in einer laufenden Sperrzeit (z. B. Tanken) ist für
    die Dauer der Sperre inaktiv – wie „außer Betrieb“, nur von selbst
@@ -260,6 +261,14 @@ export const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => now
    „Direkt: Briefing“. Ins Backlog buchen und Dazubuchen geht – der Slot
    liegt dann hinter der Sperre und rückt vor, wenn sie wegfällt. */
 export const isBlockedNow = (ac, nowMs) => !!ac && ac.status === "frei" && !ac.active && !!activeBlock(ac, nowMs);
+
+/* Läuft ein Start jetzt in eine Sperre? -> Zeitpunkt, ab dem gestartet
+   werden darf, sonst null. Eine Minute Toleranz für Uhrabweichungen. */
+export function takeoffBlockedUntil(ac, nowMs) {
+  if (!ac || !Number.isFinite(nowMs)) return null;
+  const t = earliestTakeoffMs(ac, nowMs);
+  return t > nowMs + 60000 ? t : null;
+}
 
 /* Zielt eine Aktion auf einen gerade gesperrten Flieger? (Server lehnt ab.)
    Backlog-Buchung, Dazubuchen und Verschieben in den Backlog bleiben
@@ -272,6 +281,8 @@ export function blockedTarget(fleet, a, nowMs) {
       return isBlockedNow(byId(a.acId), nowMs);
     case "moveGroup":
       return a.toWhere === "active" && isBlockedNow(byId(a.toAcId), nowMs);
+    case "takeoff":
+      return !!takeoffBlockedUntil(byId(a.acId), nowMs);
     default:
       return false;
   }
@@ -482,9 +493,25 @@ export function duplicateTickets(fleet, group) {
  * ------------------------------------------------------------------ */
 const HM_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 export const blockOk = (b) => isObj(b) && shortStr(b.id, 64) && b.id !== ""
-  && typeof b.start === "string" && HM_RE.test(b.start)
-  && typeof b.end === "string" && HM_RE.test(b.end)
-  && (b.reason == null || shortStr(b.reason, 120));
+  && (b.reason == null || shortStr(b.reason, 120))
+  && (b.afterLanding === true
+    // „Nach der Landung, N Minuten“ – wird bei „Gelandet“ zur festen Sperre.
+    ? Number.isInteger(b.min) && b.min >= 1 && b.min <= 600 && b.start == null && b.end == null
+    : typeof b.start === "string" && HM_RE.test(b.start) && typeof b.end === "string" && HM_RE.test(b.end));
+
+/* Sperren „nach der Landung“ mit der Landung zu festen Sperren machen:
+   landTs bis landTs + N Minuten (nicht über Mitternacht hinaus). */
+const hmOf = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+export function activateAfterLandingBlocks(blocks, landTs) {
+  return (blocks || []).map((b) => {
+    if (!b || !b.afterLanding) return b;
+    const start = hmOf(landTs);
+    const endMs = landTs + Number(b.min) * 60000;
+    const end = new Date(endMs).getDate() !== new Date(landTs).getDate() ? "23:59" : hmOf(endMs + 59999);
+    const { afterLanding, min, ...rest } = b; // eslint-disable-line no-unused-vars
+    return { ...rest, start, end };
+  });
+}
 
 const GROUP_STR = ["id", "name", "label", "ticket", "comment", "phone", "returnTime", "unit"];
 const GROUP_NUM = ["durationMin", "totalKg", "cg", "mtow", "cgFwd", "cgAft", "pilotW", "createdTs", "briefingTs", "boardedTs", "takeoffTs"];
@@ -617,8 +644,9 @@ export function applyAction(fleet, a) {
       // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
       return map(a.acId, (ac) => (ac.active && ac.status === "briefing" ? { ...ac, status: "boarded", active: { ...ac.active, boardedTs: a.ts } } : ac));
     case "takeoff":
-      // Gestartet wird aus „Geboarded“ (Gäste sitzen im Flieger).
-      return map(a.acId, (ac) => (ac.active && ac.status === "boarded" ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
+      // Gestartet wird aus „Geboarded“ (Gäste sitzen im Flieger) – und nur,
+      // wenn der Flug nicht in eine Sperre läuft (siehe takeoffBlockedUntil).
+      return map(a.acId, (ac) => (ac.active && ac.status === "boarded" && !takeoffBlockedUntil(ac, a.ts) ? { ...ac, status: "luft", active: { ...ac.active, takeoffTs: a.ts } } : ac));
     case "land":
       // Landen nur aus der Luft – sonst wäre „land“ ein Weg aus „außer Betrieb“.
       return map(a.acId, (ac) => {
@@ -639,6 +667,7 @@ export function applyAction(fleet, a) {
         } : null;
         return {
           ...ac, status: "frei", active: null, cycleStartTs: null,
+          blocks: activateAfterLandingBlocks(ac.blocks, entry ? entry.landTs : (a.ts || Date.now())),
           // Für „Landung zurücknehmen“ (UNDO_LAND_MS lang): die ganze Gruppe.
           lastLanded: a0 ? { group: a0, ts: entry.landTs, cycleStartTs: ac.cycleStartTs || null } : null,
           flights: (ac.flights || 0) + (a0 ? 1 : 0),

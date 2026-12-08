@@ -16,11 +16,51 @@ export const hmToMs = (hm, baseNow) => {
   return d.getTime();
 };
 
-export function blockRanges(ac, nowMs) {
+/* Geplante Flugdauer in ms – gleiche Regel wie flightMinOf in boardLogic
+   (kleiner als die Umlaufzeit, sonst min(20, Umlauf − 1)). */
+export function flightMsOf(ac) {
+  const c = Number(ac && ac.cycleMin) > 0 ? Number(ac.cycleMin) : 40;
+  const f = Number(ac && ac.flightMin);
+  return (f > 0 && f < c ? f : Math.max(1, Math.min(20, c - 1))) * 60000;
+}
+
+/* Feste Sperren ("HH:MM"–"HH:MM"). Sperren „nach der Landung“ zählen hier
+   nicht – sie hängen am laufenden Flug (siehe blockRanges). */
+export function fixedBlockRanges(ac, nowMs) {
   return (ac.blocks || [])
+    .filter((b) => b && !b.afterLanding)
     .map((b) => ({ id: b.id, reason: b.reason, s: hmToMs(b.start, nowMs), e: hmToMs(b.end, nowMs) }))
     .filter((b) => b.e > b.s && b.e > nowMs)
     .sort((a, b) => a.s - b.s);
+}
+
+/* Frühester Start, bei dem der Flug (Start + Flugdauer) in keine feste
+   Sperre läuft. Ein Flieger, der um 14:30 tanken muss, darf um 14:25 nicht
+   mehr für 20 Minuten los – Start erst nach der Sperre. */
+export function earliestTakeoffMs(ac, nowMs) {
+  const dur = flightMsOf(ac);
+  const blocks = fixedBlockRanges(ac, nowMs);
+  let s = nowMs, moved = true;
+  while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + dur > b.s) { s = b.e; moved = true; } } }
+  return s;
+}
+
+/* Erwartete Landung des aktiven Flugs (null ohne aktive Gruppe). */
+export function expectedLandingMs(ac, nowMs) {
+  if (!ac || !ac.active) return null;
+  const dur = flightMsOf(ac);
+  if (ac.status === "luft" && ac.active.takeoffTs) return Math.max(nowMs, ac.active.takeoffTs + dur);
+  return earliestTakeoffMs(ac, nowMs) + dur;
+}
+
+export function blockRanges(ac, nowMs) {
+  const fixed = fixedBlockRanges(ac, nowMs);
+  // „Nach der Landung, N min“: beginnt mit der (erwarteten) Landung des aktiven Flugs.
+  const land = expectedLandingMs(ac, nowMs);
+  const after = land == null ? [] : (ac.blocks || [])
+    .filter((b) => b && b.afterLanding && Number(b.min) > 0)
+    .map((b) => ({ id: b.id, reason: b.reason, s: land, e: land + Number(b.min) * 60000, afterLanding: true, min: Number(b.min) }));
+  return [...fixed, ...after].sort((a, b) => a.s - b.s);
 }
 
 /* Slot-Zeiten eines Fliegers: wann jede wartende Gruppe an der Reihe wäre
