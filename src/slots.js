@@ -81,8 +81,9 @@ export function slotTimes(ac, nowMs) {
   let t = nowMs;
   if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
   // Schon gebriefte nächste Gruppe (Flieger noch in der Luft) belegt den folgenden Umlauf.
-  if (ac.next) { t = clear(t); t += cycle; }
+  let nextStart = null;
+  if (ac.next) { t = clear(t); nextStart = t; t += cycle; }
   const backlogStarts = [];
   for (let i = 0; i < (ac.backlog || []).length; i++) { t = clear(t); backlogStarts.push(t); t += cycle; }
-  return { backlogStarts, next: clear(t) };
+  return { backlogStarts, nextStart, next: clear(t) };
 }
