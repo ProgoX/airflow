@@ -41,3 +41,17 @@ describe("Zeitstrahl der Buchungsansicht", () => {
     assert.deepEqual(timelineTicks(at(12, 0), at(14, 0), 1.5).length, 5);
   });
 });
+
+describe("Zeitstrahl: Gruppe wartet auf Sperrende", () => {
+  it("Briefing-Block bis zur Sperre, Sperre, dann „Start geplant“ – nichts überlappt; Warteliste dahinter", () => {
+    const now = at(14, 25);
+    const a = ac("A", { status: "briefing", active: g("G"), cycleStartTs: at(14, 10), backlog: [g("H")], blocks: [{ id: "S", start: "14:30", end: "14:45", reason: "Tanken" }] });
+    const l = buildTimeline([a], now).lanes[0];
+    assert.deepEqual(l.items.map((i) => [i.kind, i.s, i.e]), [
+      ["briefing", at(14, 10), at(14, 30)],
+      ["start", at(14, 45), at(15, 5)],
+      ["backlog", at(15, 5), at(15, 45)],
+    ]);
+    assert.deepEqual(l.blocks.map((b) => [b.s, b.e]), [[at(14, 30), at(14, 45)]]);
+  });
+});

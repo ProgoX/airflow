@@ -1204,7 +1204,7 @@ function Board() {
               <ListChecks size={15} /> {checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`}
             </button>
           )}
-          {(uiRole === "admin" || uiRole === "dispatch") && !preview && (() => {
+          {(uiRole === "admin" || uiRole === "dispatch") && (() => {
             const cs = crewStatus(fleet, crewOnline);
             const free = cs.filter((c) => !c.busy).length;
             const waiting = readyAircraft(fleet, Date.now()).length;
@@ -1227,7 +1227,7 @@ function Board() {
           {uiRole === "admin" && (
             <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
           )}
-          {perm.print && !preview && (
+          {perm.print && (
             <button className={"rb-icon-btn" + (isStation ? " rb-station-on" : "")} title={isStation ? "Druckstation aktiv – Druckeinstellung ändern" : "Wo druckt dieses Gerät?"}
               onClick={() => setShowPrintSetup(true)}>
               <Printer size={18} />
@@ -1280,7 +1280,7 @@ function Board() {
               onPrimary={() => {
                 if (isBlockedNow(ac, Date.now())) return;
                 if (ac.status === "frei" && ac.backlog.length) { if (perm.briefing) pullToBriefingPrint(ac.id); return; }
-                if (perm.board && ac.status === "briefing") return board(ac.id);
+                if (perm.board && ac.status === "briefing") { const h = takeoffHold(ac, Date.now()); if (h) { setRejected(`${ac.reg}: Boarding erst ab ${fmtHM(h.until)} – der Flug würde in die Sperre ${h.block ? `${fmtHM(h.block.s)}–${fmtHM(h.block.e)}` : ""} laufen.`); return; } return board(ac.id); }
                 if (perm.fly && ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); if (h) { setRejected(`${ac.reg}: Start erst ab ${fmtHM(h.until)} – der Flug würde in die Sperre ${h.block ? `${fmtHM(h.block.s)}–${fmtHM(h.block.e)}` : ""} laufen.`); return; } return takeoff(ac.id); }
                 if (perm.fly && ac.status === "luft") return land(ac.id);
                 if (perm.briefing && ac.status === "luft" && canBriefNext(ac, Date.now(), earlyBriefMinOf(cfg))) return pullToBriefingPrint(ac.id);
@@ -1339,7 +1339,7 @@ function Board() {
           </div>
         );
       })()}
-      {showCrew && <CrewModal fleet={fleet} crew={crewOnline} onClose={() => setShowCrew(false)} />}
+      {showCrew && <CrewModal fleet={fleet} crew={crewOnline} readOnly={!!preview} onClose={() => setShowCrew(false)} />}
       {showGuests && <GuestListModal fleet={fleetView} onOpen={(id) => { setShowGuests(false); setDetailId(id); }} onClose={() => setShowGuests(false)} />}
       {showPrintSetup && <PrintSetupModal isStation={isStation} devicePrint={devicePrint} defaultMode={printModeOf(cfg)} stationOnline={stationOnline}
         onChoose={(m) => {
@@ -1377,7 +1377,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
   let actionLabel = null, ActionIcon = Plus;
   if (blocked) { /* gesperrt: kein Schritt möglich, bis die Sperre endet */ }
   else if (ac.status === "frei" && ac.backlog.length) { actionLabel = "Gäste holen"; ActionIcon = Users; }
-  else if (ac.status === "briefing") { actionLabel = "Geboarded"; ActionIcon = Check; }
+  else if (ac.status === "briefing") { const h = takeoffHold(ac, Date.now()); actionLabel = h ? `Boarding ab ${fmtHM(h.until)}` : "Geboarded"; ActionIcon = h ? Clock : Check; }
   else if (ac.status === "boarded") { const h = takeoffHold(ac, Date.now()); actionLabel = h ? `Start ab ${fmtHM(h.until)}` : "Gestartet"; ActionIcon = h ? Clock : Plane; }
   else if (ac.status === "luft") {
     // Wer nicht landen darf (Groundcrew), holt hier schon die nächste Gruppe.
@@ -1458,7 +1458,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
               </span>
             );
           })()}
-          {(() => { const h = takeoffHold(ac, Date.now()); return h ? <span className="rb-blocktag" style={{ color: RED, borderColor: RED + "88" }} title="Der Flug würde in eine Sperre laufen – Gäste können gebrieft werden, gestartet wird erst danach."><AlertTriangle size={10} /> Start erst ab {fmtHM(h.until)}</span> : null; })()}
+          {(() => { const h = takeoffHold(ac, Date.now()); return h ? <span className="rb-blocktag" style={{ color: RED, borderColor: RED + "88" }} title="Der Flug würde in eine Sperre laufen – Gäste können gebrieft werden, eingestiegen und gestartet wird erst danach."><AlertTriangle size={10} /> {ac.status === "briefing" ? "Boarding" : "Start"} erst ab {fmtHM(h.until)}</span> : null; })()}
           {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {ub.afterLanding ? `nach Landung ${ub.min} min` : `${fmtHM(ub.s)}–${fmtHM(ub.e)}`}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
           {ac.status === "aus" && ac.backlog.length > 0 ? (
             <span className="rb-backlog-tag" style={{ color: RED, borderColor: RED + "88", fontWeight: 700 }} title="Flieger außer Betrieb – wartende Gruppen auf andere Flieger verschieben">
@@ -2129,13 +2129,13 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
         )}
         {isActive && (() => { const h = takeoffHold(ac, Date.now()); return h ? (
           <div className="rb-takeoff-hold" role="note">
-            <AlertTriangle size={14} /> Start erst ab <b>{fmtHM(h.until)}</b>{h.block && <> – Sperre {fmtHM(h.block.s)}–{fmtHM(h.block.e)}{h.block.reason ? ` (${h.block.reason})` : ""}</>}. Gäste beim Briefing darauf hinweisen.
+            <AlertTriangle size={14} /> {ac.status === "briefing" ? "Boarding" : "Start"} erst ab <b>{fmtHM(h.until)}</b>{h.block && <> – Sperre {fmtHM(h.block.s)}–{fmtHM(h.block.e)}{h.block.reason ? ` (${h.block.reason})` : ""}</>}. Gäste beim Briefing darauf hinweisen.
           </div>
         ) : null; })()}
         {/* Briefing → Geboarded (Groundcrew) → Gestartet (auch Spotter) */}
-        {isActive && perm.board && ac.status === "briefing" && (
-          <button className="rb-go" onClick={onBoard}><Check size={16} /> Geboarded</button>
-        )}
+        {isActive && perm.board && ac.status === "briefing" && (() => { const h = takeoffHold(ac, Date.now()); return (
+          <button className="rb-go" disabled={!!h} title={h ? "Der Flug würde in eine Sperre laufen – Boarding erst danach." : ""} onClick={onBoard}>{h ? <><Clock size={16} /> Boarding ab {fmtHM(h.until)}</> : <><Check size={16} /> Geboarded</>}</button>
+        ); })()}
         {isActive && perm.fly && ac.status === "boarded" && (() => { const h = takeoffHold(ac, Date.now()); return (
           <button className="rb-go" disabled={!!h} title={h ? "Der Flug würde in eine Sperre laufen – Start erst danach." : ""} onClick={onTakeoff}>{h ? <><Clock size={16} /> Start ab {fmtHM(h.until)}</> : <><Plane size={16} /> Gestartet</>}</button>
         ); })()}
@@ -2787,6 +2787,7 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
     briefing: { label: "Briefing", color: STATUS.briefing.color },
     boarded: { label: "Geboarded", color: STATUS.boarded.color },
     next: { label: "nächste · Briefing", color: STATUS.briefing.color },
+    start: { label: "Start geplant", color: STATUS.luft.color },
     backlog: { label: "wartet", color: AMBER },
   };
   const tl = buildTimeline(fleet, nowMs);
@@ -2798,15 +2799,11 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
   const trackW = Math.round(spanMin * pxPerMin);
   const x = (t) => ((t - tl.start) / 60000) * pxPerMin;
   const ticks = timelineTicks(tl.start, tl.end, pxPerMin);
-  const total = tl.lanes.reduce((n, l) => n + l.items.length, 0);
+  const bookingsOf = (items) => items.filter((it) => it.kind !== "start").length;  // „Start geplant“ ist keine eigene Buchung
+  const total = tl.lanes.reduce((n, l) => n + bookingsOf(l.items), 0);
   const nowX = x(nowMs);
   return (
     <main className="rb-bookings">
-      <div className="rb-bookings-bg" aria-hidden="true">
-        {fleet.map((ac) => (
-          <div key={ac.id} className="rb-bg-plane"><PlaneIcon size={40} strokeWidth={1} /><span>{ac.reg}</span></div>
-        ))}
-      </div>
       <div className="rb-bookings-inner rb-tl-inner">
         <h2 className="rb-bookings-title">Buchungen <em>({total}) · {fmtHM(tl.start)}–{fmtHM(tl.end)}</em></h2>
         <div className="rb-tl-scroll" ref={scrollRef}>
@@ -2826,11 +2823,11 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
                     <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
                     <span className="rb-lane-type">{ac.type}</span>
                     <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
-                    <span className="rb-lane-count">{items.length} {items.length === 1 ? "Buchung" : "Buchungen"}
+                    <span className="rb-lane-count">{bookingsOf(items)} {bookingsOf(items) === 1 ? "Buchung" : "Buchungen"}
                       {n >= backlogWarn && <span className="rb-backlog-info" title={`Schon ${n} Gruppen warten (Hinweis ab ${backlogWarn})`}><Info size={13} /></span>}
                     </span>
                   </button>
-                  <div className={"rb-tl-track" + (blocks.length ? " has-blocks" : "")} style={{ width: trackW }}>
+                  <div className="rb-tl-track" style={{ width: trackW }}>
                     {ticks.map((t) => <span key={t} className="rb-tl-grid" style={{ left: x(t) }} />)}
                     <span className="rb-tl-now" style={{ left: nowX }} />
                     {paused && <div className="rb-tl-paused">außer Betrieb{untimed.length ? ` · ${untimed.length} ${untimed.length === 1 ? "Gruppe wartet" : "Gruppen warten"} – umbuchen` : ""}</div>}
@@ -2876,9 +2873,10 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
                     })}
                     {blocks.map((b) => (
                       <div key={b.id} className={"rb-tl-block" + (b.afterLanding ? " planned" : "")}
-                        style={{ left: x(b.s) + 1, width: Math.max(14, x(b.e) - x(b.s) - 2) }}
+                        style={{ left: x(b.s) + 2, width: Math.max(18, x(b.e) - x(b.s) - 4) }}
                         title={`Sperre ${fmtHM(b.s)}–${fmtHM(b.e)}${b.afterLanding ? " (nach der Landung, voraussichtlich)" : ""}${b.reason ? ` · ${b.reason}` : ""}`}>
-                        <Power size={10} /> <span>{fmtHM(b.s)}–{fmtHM(b.e)}{b.reason ? ` · ${b.reason}` : ""}</span>
+                        <span className="rb-tl-block-t"><Power size={11} /> {fmtHM(b.s)}–{fmtHM(b.e)}</span>
+                        <span className="rb-tl-block-r">{b.afterLanding ? "nach Landung" : "Sperre"}{b.reason ? ` · ${b.reason}` : ""}</span>
                       </div>
                     ))}
                   </div>
@@ -3340,7 +3338,7 @@ function FleetTimes({ fleet, onApply }) {
    Airflow selbst, Hand-Punkte hakt der Admin ab – gültig für heute. */
 /* Freie Groundcrew: wer verbunden ist und gerade keine Gruppe im Briefing hat.
    Dispatch/Admin kann einzelne anstupsen (Nachricht mit Quittung). */
-function CrewModal({ fleet, crew, onClose }) {
+function CrewModal({ fleet, crew, readOnly, onClose }) {
   const now = Date.now();
   const cs = crewStatus(fleet, crew);
   const ready = readyAircraft(fleet, now);
@@ -3377,7 +3375,7 @@ function CrewModal({ fleet, crew, onClose }) {
             </span>
             {sent[c.id] === "ok"
               ? <span className="rb-hint" style={{ margin: 0, color: STATUS.frei.color }}><Check size={13} /> gesendet</span>
-              : <button className="rb-mini go" disabled={busyId === c.id} onClick={() => nudge(c)}><Send size={13} /> Anstupsen</button>}
+              : <button className="rb-mini go" disabled={busyId === c.id || readOnly} title={readOnly ? "In der Vorschau sind Aktionen gesperrt" : ""} onClick={() => nudge(c)}><Send size={13} /> Anstupsen</button>}
             {sent[c.id] && sent[c.id] !== "ok" && <span className="rb-hint" style={{ margin: 0, color: RED, flexBasis: "100%" }}>{sent[c.id]}</span>}
           </div>
         ))}
@@ -3735,9 +3733,6 @@ const CSS = `
    Anmeldeseite steht .rb-version im Fluss und bleibt bewusst markierbar. */
 .rb-version-fixed{position:fixed;right:18px;bottom:30px;opacity:.55;pointer-events:none;user-select:none;z-index:0;}
 .rb-bookings{position:relative;flex:1;overflow:auto;padding:18px 20px;}
-.rb-bookings-bg{position:absolute;inset:0;display:flex;flex-wrap:wrap;gap:30px;align-content:center;justify-content:center;opacity:.05;pointer-events:none;z-index:0;}
-.rb-bg-plane{display:flex;flex-direction:column;align-items:center;gap:4px;color:var(--txt);}
-.rb-bg-plane span{font-family:var(--font-mono);font-size:13px;font-weight:700;}
 .rb-bookings-inner{position:relative;z-index:1;max-width:1100px;margin:0 auto;}
 .rb-bookings-title{font-family:var(--font-head);text-transform:uppercase;letter-spacing:.05em;font-size:20px;margin:4px 0 14px;}
 .rb-bookings-title em{color:var(--txt2);font-style:normal;font-weight:400;}
@@ -3763,7 +3758,6 @@ const CSS = `
 .rb-tl-lane{display:flex;align-items:stretch;}
 .rb-tl-head{position:sticky;left:0;z-index:3;flex:none;}
 .rb-tl-track{position:relative;flex:none;height:100px;margin-left:8px;background:color-mix(in srgb, var(--panel) 55%, transparent);border:1px solid var(--line);border-radius:12px;}
-.rb-tl-track.has-blocks{height:126px;}
 .rb-tl-grid{position:absolute;top:0;bottom:0;width:1px;background:var(--line);opacity:.6;}
 .rb-tl-now{position:absolute;top:-4px;bottom:-4px;width:2px;background:#F0506E;z-index:2;border-radius:1px;}
 .rb-tl-card{position:absolute;top:6px;height:88px;padding:6px 8px;gap:4px;overflow:hidden;z-index:1;}
@@ -3776,7 +3770,9 @@ const CSS = `
 .rb-tl-card .rb-booking-meta{flex-wrap:nowrap;align-items:center;gap:8px;}
 .rb-tl-card .rb-order-row{margin-left:auto;flex:none;gap:2px;}
 .rb-tl-card .rb-order-btn{width:22px;height:20px;min-height:0;padding:0;}
-.rb-tl-block{position:absolute;bottom:5px;height:20px;display:flex;align-items:center;gap:4px;padding:0 6px;border-radius:6px;font-size:10.5px;font-weight:600;color:#F0506E;border:1px solid rgba(240,80,110,.55);background:repeating-linear-gradient(135deg,rgba(240,80,110,.22) 0 6px,rgba(240,80,110,.08) 6px 12px);overflow:hidden;white-space:nowrap;z-index:1;}
+.rb-tl-block{position:absolute;top:6px;height:88px;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:6px 8px;border-radius:13px;font-size:11.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.6);background:repeating-linear-gradient(135deg,rgba(240,80,110,.26) 0 8px,rgba(240,80,110,.10) 8px 16px),var(--panel);overflow:hidden;white-space:nowrap;z-index:2;}
+.rb-tl-block .rb-tl-block-t{font-family:var(--font-mono);font-size:11.5px;}
+.rb-tl-block .rb-tl-block-r{font-weight:600;color:var(--txt);overflow:hidden;text-overflow:ellipsis;}
 .rb-tl-block.planned{border-style:dashed;}
 .rb-tl-block span{overflow:hidden;text-overflow:ellipsis;}
 .rb-tl-paused{position:absolute;inset:6px;display:flex;align-items:center;justify-content:center;border-radius:9px;font-size:12.5px;font-weight:700;color:var(--txt2);background:repeating-linear-gradient(135deg,rgba(255,255,255,.04) 0 8px,transparent 8px 16px);}

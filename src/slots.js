@@ -80,6 +80,12 @@ export function slotTimes(ac, nowMs) {
   const clear = (start) => { let s = start, moved = true; while (moved) { moved = false; for (const b of blocks) { if (s < b.e && s + cycle > b.s) { s = b.e; moved = true; } } } return s; };
   let t = nowMs;
   if (ac.active && ac.cycleStartTs) { const e = ac.cycleStartTs + cycle; if (e > t) t = e; }
+  // Wartet die aktive Gruppe auf das Ende einer Sperre (Boarding/Start erst
+  // danach), ist der Flieger frühestens nach diesem Flug wieder frei.
+  if (ac.active && (ac.status === "briefing" || ac.status === "boarded")) {
+    const et = earliestTakeoffMs(ac, nowMs);
+    if (et > nowMs + 60000) t = Math.max(t, et + flightMsOf(ac));
+  }
   // Schon gebriefte nächste Gruppe (Flieger noch in der Luft) belegt den folgenden Umlauf.
   let nextStart = null;
   if (ac.next) { t = clear(t); nextStart = t; t += cycle; }
