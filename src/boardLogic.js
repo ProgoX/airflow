@@ -616,6 +616,10 @@ function undoLanding(ac) {
   };
 }
 
+/* Wer die Gäste geholt hat (vom Server gesetzt, nie vom Client) – daran
+   erkennt das Board, welche Groundcrew gerade beschäftigt ist. */
+const byOf = (a) => (a && a.briefedBy && typeof a.briefedBy.id === "string" ? { briefedBy: { id: a.briefedBy.id, username: String(a.briefedBy.username || "") } } : {});
+
 export function applyAction(fleet, a) {
   if (!Array.isArray(fleet)) return fleet;
   const map = (id, fn) => fleet.map((ac) => (ac.id === id ? fn({ ...ac }) : ac));
@@ -627,7 +631,7 @@ export function applyAction(fleet, a) {
   const isFree = (ac) => ac.status === "frei" && !ac.active;
   switch (a && a.type) {
     case "startNow":
-      return map(a.acId, (ac) => (isFree(ac) && a.group ? { ...ac, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null } : ac));
+      return map(a.acId, (ac) => (isFree(ac) && a.group ? { ...ac, active: { ...a.group, briefingTs: a.ts, ...byOf(a) }, status: "briefing", cycleStartTs: a.ts, lastLanded: null } : ac));
     case "addBacklog":
       // Ohne Gruppe läge ein undefined im Backlog – jede spätere Aktion,
       // die den Backlog nach g.id durchsucht, würde daran werfen.
@@ -638,7 +642,7 @@ export function applyAction(fleet, a) {
         const bl = ac.backlog || [];
         const g = a.groupId ? bl.find((x) => x.id === a.groupId) : bl[0];
         if (!g) return ac;
-        return { ...ac, active: { ...g, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null, backlog: bl.filter((x) => x.id !== g.id) };
+        return { ...ac, active: { ...g, briefingTs: a.ts, ...byOf(a) }, status: "briefing", cycleStartTs: a.ts, lastLanded: null, backlog: bl.filter((x) => x.id !== g.id) };
       });
     case "board":
       // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
@@ -693,7 +697,7 @@ export function applyAction(fleet, a) {
       return map(a.acId, (ac) => (canUnland(ac, a.ts) ? undoLanding(ac) : ac));
     case "cancelActive":
       // Zurück in den Backlog nur aus Briefing/Geboarded; ein Flug in der Luft endet mit „land“.
-      return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
+      return map(a.acId, (ac) => (ac.status !== "briefing" && ac.status !== "boarded" ? ac : { ...ac, active: null, status: "frei", cycleStartTs: null, backlog: a.back && ac.active ? [{ ...ac.active, takeoffTs: undefined, boardedTs: undefined, briefedBy: undefined }, ...(ac.backlog || [])] : (ac.backlog || []) }));
     case "removeBacklog":
       return map(a.acId, (ac) => ({ ...ac, backlog: (ac.backlog || []).filter((x) => x.id !== a.groupId) }));
     case "reorderBacklog":
@@ -811,7 +815,7 @@ export function applyAction(fleet, a) {
         }
         if (r.id === a.toAcId) {
           if (a.toWhere === "active") {
-            r = { ...r, active: { ...a.group, briefingTs: a.ts }, status: "briefing", cycleStartTs: a.ts, lastLanded: null };
+            r = { ...r, active: { ...a.group, briefingTs: a.ts, ...byOf(a) }, status: "briefing", cycleStartTs: a.ts, lastLanded: null };
           } else {
             r = { ...r, backlog: [...(r.backlog || []), a.group] };
           }

@@ -881,12 +881,15 @@ app.post("/api/messages", auth, (req, res) => {
   const n = normalizeMessageInput(req.body);
   if (n.error) return res.status(400).json({ error: n.error });
   const now = Date.now();
-  const msg = { id: randomBytes(8).toString("hex"), ts: now, fromId: req.user.id, from: req.user.username, text: n.text, roles: n.roles, acks: {} };
+  // Einzelne Empfänger nur, wenn es die Konten gibt.
+  const toIds = n.toIds ? n.toIds.filter((id) => messageUsers().some((x) => x.id === id)) : null;
+  if (n.toIds && !toIds.length) return res.status(400).json({ error: "Empfänger nicht gefunden" });
+  const msg = { id: randomBytes(8).toString("hex"), ts: now, fromId: req.user.id, from: req.user.username, text: n.text, roles: n.roles, ...(toIds ? { toIds } : {}), acks: {} };
   state.messages = pruneMessages([msg, ...(state.messages || [])], now);
   persist();
   broadcast();
   // Im Protokoll nur Absender, Rollen und Länge – nicht den Text.
-  audit("message_send", { by: req.user.username, roles: n.roles, len: n.text.length });
+  audit("message_send", { by: req.user.username, roles: n.roles, to: toIds ? toIds.length : undefined, len: n.text.length });
   res.json({ ok: true, id: msg.id });
 });
 app.post("/api/messages/:id/recall", auth, (req, res) => {
@@ -1220,10 +1223,23 @@ function presenceList() {
   arr.sort((a, b) => a.username.localeCompare(b.username));
   return arr;
 }
+/* Wer von der Groundcrew gerade verbunden ist – für Dispatch und Admin
+   („freie Groundcrew“). Nur id und Name. */
+function crewOnline() {
+  const seen = new Map();
+  // Wer erst das Passwort ändern muss, kann noch nicht arbeiten und bekäme keine Nachricht.
+  wss.clients.forEach((c) => { if (c.readyState !== 1 || !c._user || c._user.role !== "groundcrew") return; const u = socketUser(c); if (u && !u.mustChangePassword) seen.set(u.id, { id: u.id, username: u.username }); });
+  return [...seen.values()];
+}
 // Anwesenheitsliste nur an Admins senden (Datensparsamkeit)
 function broadcastPresence() {
   const msg = JSON.stringify({ type: "presence", users: presenceList() });
-  wss.clients.forEach((c) => { if (c.readyState === 1 && c._user && c._user.role === "admin") c.send(msg); });
+  const crew = JSON.stringify({ type: "crew", users: crewOnline() });
+  wss.clients.forEach((c) => {
+    if (c.readyState !== 1 || !c._user) return;
+    if (c._user.role === "admin") c.send(msg);
+    if (c._user.role === "admin" || c._user.role === "dispatch") c.send(crew);
+  });
 }
 
 wss.on("connection", (ws, req) => {
@@ -1303,6 +1319,9 @@ wss.on("connection", (ws, req) => {
        ganzen Prozess beendet und damit das Board für alle Tablets. */
     // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
     if (m.type === "setSeating") m.by = u.username;
+    // Wer Gäste ins Briefing holt, steht an der Gruppe (freie Groundcrew erkennen).
+    if (m.type === "pullToBriefing" || m.type === "startNow" || (m.type === "moveGroup" && m.toWhere === "active")) m.briefedBy = { id: u.id, username: u.username };
+    else delete m.briefedBy;
     // Rückgängig-Fenster nach der Serveruhr, nicht nach der des Tablets.
     if (m.type === "unland" || m.type === "unboard" || m.type === "untakeoff") m.ts = Date.now();
     try {
