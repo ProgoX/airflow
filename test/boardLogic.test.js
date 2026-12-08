@@ -242,6 +242,7 @@ describe("land", () => {
       takeoffTs: TS.takeoff,
       landTs: TS.land,
       durationMin: 20,
+      pax: (g.passengers || []).map((p) => ({ name: p.name || "", ticket: p.ticket || "" })),
     });
   });
 

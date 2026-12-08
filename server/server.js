@@ -16,7 +16,7 @@ import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
 import { seedFleet, applyAction, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { guestStatus } from "../src/guestStatus.js";
-import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages } from "../src/messageLogic.js";
+import { normalizeMessageInput, messagesFor, ackMessage, recallMessage, pruneMessages, ausMessageText } from "../src/messageLogic.js";
 import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDay } from "../src/smsLogic.js";
 import { sendSms, tokenConfigured } from "./sms.js";
 import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
@@ -1303,6 +1303,8 @@ wss.on("connection", (ws, req) => {
        ganzen Prozess beendet und damit das Board für alle Tablets. */
     // Wer die Sitze umgesetzt hat, bestimmt der Server – nicht der Client.
     if (m.type === "setSeating") m.by = u.username;
+    // Rückgängig-Fenster nach der Serveruhr, nicht nach der des Tablets.
+    if (m.type === "unland" || m.type === "unboard" || m.type === "untakeoff") m.ts = Date.now();
     try {
       // Vorprüfungen gehören mit in die Fehlerbehandlung: warfen sie, ging
       // die Aktion bisher ohne Antwort verloren.
@@ -1318,6 +1320,17 @@ wss.on("connection", (ws, req) => {
       console.error(`\n  ⛔  Aktion "${m.type}" fehlgeschlagen: ${e.message}\n`);
       audit("action_error", { user: u.username, role: u.role, type: m.type, error: String(e.message || e) });
       return ablehnen("error");
+    }
+    // Flieger mit Wartenden außer Betrieb → Dispatch und Admin sollen umbuchen.
+    if (m.type === "toggleAus") {
+      const ac = (state.fleet || []).find((x) => x && x.id === m.acId);
+      const text = ac && ac.status === "aus" ? ausMessageText(ac) : "";
+      if (text) {
+        const now = Date.now();
+        const msg = { id: randomBytes(8).toString("hex"), ts: now, fromId: u.id, from: `${u.username} (automatisch)`, text, roles: ["dispatch", "admin"], acks: {} };
+        state.messages = pruneMessages([msg, ...(state.messages || [])], now);
+        audit("message_auto", { by: u.username, kind: "aus", acId: clip(m.acId) });
+      }
     }
     // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
     if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; state.waLinks = {}; state.printJobs = []; }
