@@ -10,6 +10,21 @@ import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 export const uid = () => Math.random().toString(36).slice(2, 9);
 export const seat = (name, arm) => ({ id: uid(), name, arm });
 
+/* Neuer Flieger als Kopie eines bestehenden: Typ, W&B und Zeiten werden
+   übernommen, alles Individuelle nicht (Kennzeichen, Pilot, Farbe,
+   Buchungen, Sperren, Statistik). Sitze bekommen neue ids. */
+export function duplicateAircraft(src, newId) {
+  if (!src || typeof src !== "object") return null;
+  const wb = src.wb && typeof src.wb === "object" ? JSON.parse(JSON.stringify(src.wb)) : {};
+  if (Array.isArray(wb.seats)) wb.seats = wb.seats.map((s) => ({ ...s, id: uid() }));
+  return {
+    id: newId || uid(), reg: "D-", type: src.type || "", pilotName: "", pilotPhone: "",
+    status: "frei", active: null, backlog: [], example: false,
+    cycleMin: src.cycleMin, flightMin: src.flightMin, cycleStartTs: null, blocks: [],
+    flights: 0, guestsFlown: 0, childrenFlown: 0, flightLog: [], wb,
+  };
+}
+
 /* ---- Standardflotte Akaflieg Freiburg (W&B laut Wägebericht/POH) ---- */
 export const DEFAULT_FLEET = [
   { reg: "D-KEWW", type: "Motorsegler (TMG)", wb: { mtow: 650, emptyW: 458.7, emptyArm: 2.25, pilotW: 75, pilotArm: 1.88, fuelW: 20, fuelArm: 2.85, seats: [seat("Gast (re)", 1.88)], cgFwd: 2.143, cgAft: 2.334, unit: "m" } },
@@ -69,7 +84,7 @@ export const DEFAULT_RIGHTS = {
   book:     ["dispatch", "kasse"],
   briefing: ["dispatch", "groundcrew"],
   board:    ["dispatch", "groundcrew"],
-  fly:      ["dispatch", "groundcrew", "spotter"],
+  fly:      ["dispatch", "spotter"],
   aus:      ["dispatch", "groundcrew"],
   print:    ["dispatch", "groundcrew", "kasse"],
   move:     ["dispatch"],
@@ -239,17 +254,19 @@ export const activeBlock = (ac, nowMs) => blockRanges(ac, nowMs).find((b) => now
 
 /* Ein freier Flieger in einer laufenden Sperrzeit (z. B. Tanken) ist für
    die Dauer der Sperre inaktiv – wie „außer Betrieb“, nur von selbst
-   wieder aktiv, sobald die Sperre endet. Keine Buchung, kein Dazubuchen,
-   kein „Gäste holen“. Wartende Gruppen bleiben im Backlog. */
+   wieder aktiv, sobald die Sperre endet. Kein „Gäste holen“ und kein
+   „Direkt: Briefing“. Ins Backlog buchen und Dazubuchen geht – der Slot
+   liegt dann hinter der Sperre und rückt vor, wenn sie wegfällt. */
 export const isBlockedNow = (ac, nowMs) => !!ac && ac.status === "frei" && !ac.active && !!activeBlock(ac, nowMs);
 
 /* Zielt eine Aktion auf einen gerade gesperrten Flieger? (Server lehnt ab.)
-   Verschieben in den Backlog bleibt erlaubt – das ist Planung für danach. */
+   Backlog-Buchung, Dazubuchen und Verschieben in den Backlog bleiben
+   erlaubt – das ist Planung für die Zeit nach der Sperre. */
 export function blockedTarget(fleet, a, nowMs) {
   if (!a) return false;
   const byId = (id) => (fleet || []).find((x) => x && x.id === id);
   switch (a.type) {
-    case "startNow": case "addBacklog": case "pullToBriefing": case "addPassenger":
+    case "startNow": case "pullToBriefing":
       return isBlockedNow(byId(a.acId), nowMs);
     case "moveGroup":
       return a.toWhere === "active" && isBlockedNow(byId(a.toAcId), nowMs);

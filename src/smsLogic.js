@@ -54,12 +54,25 @@ export function groupName(g) {
   return (g.label || g.name || first || "").trim();
 }
 
+/* Anrede in SMS/WhatsApp: die Namen der Gäste, nicht der „Name der
+   Buchung“ – dort steht oft etwas Internes (z. B. „Gutschein Firma X“).
+   „Anna“, „Anna und Ben“, „Anna, Ben und Carla“. Platzhalter wie „Gast 2“
+   zählen nicht; ohne echte Namen bleibt es beim Namen der Buchung. */
+export function guestNames(g) {
+  if (!g) return "";
+  const ps = Array.isArray(g.passengers) ? g.passengers : [];
+  const names = ps.map((p) => String((p && p.name) || "").trim()).filter((n) => n && !/^Gast \d+$/.test(n));
+  if (!names.length) return groupName(g);
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(", ")} und ${names[names.length - 1]}`;
+}
+
 /* minuten: bei Regeln „X vorher" die Minuten bis zum Slot, bei
    „Verschiebung" die Verschiebung. Ohne Angabe: Minuten bis zum Slot. */
 export function templateVars(ac, g, slotTs, nowMs, minuten) {
   const bis = slotTs != null ? Math.max(0, Math.round((slotTs - nowMs) / 60000)) : "";
   return {
-    name: groupName(g) || "Fluggast",
+    name: guestNames(g) || "Fluggast",
     zeit: fmtClock(slotTs),
     flugzeug: (ac && ac.reg) || "",
     minuten: minuten != null ? minuten : bis,

@@ -1091,7 +1091,7 @@ describe("Rechte", () => {
     addBacklog: ["dispatch", "kasse"], startNow: ["dispatch"], addPassenger: ["dispatch", "kasse"],
     removePassenger: ["dispatch", "kasse"], removeBacklog: ["dispatch", "kasse"],
     pullToBriefing: ["dispatch", "groundcrew"], board: ["dispatch", "groundcrew"],
-    takeoff: ["dispatch", "groundcrew", "spotter"], land: ["dispatch", "groundcrew", "spotter"],
+    takeoff: ["dispatch", "spotter"], land: ["dispatch", "spotter"],   // Start/Landung meldet der Spotter, nicht die Groundcrew
     cancelActive: ["dispatch", "groundcrew"], toggleAus: ["dispatch", "groundcrew"],
     moveGroup: ["dispatch"], setSeating: ["dispatch"], addBlock: ["dispatch"], removeBlock: ["dispatch"],
     setConfig: ["dispatch"], setSms: ["dispatch"], saveSmsRule: ["dispatch"], removeSmsRule: ["dispatch"],
@@ -1171,16 +1171,21 @@ describe("Sperre macht freien Flieger inaktiv", () => {
     assert.equal(isBlockedNow(luft, at(12, 5)), false);
   });
 
-  test("Buchen, Dazubuchen, Gäste holen und Verschieben ins Briefing werden abgelehnt", () => {
+  test("Direkt: Briefing, Gäste holen und Verschieben ins Briefing werden abgelehnt", () => {
     const fleet = [frei];
     const now = at(12, 5);
-    for (const type of ["startNow", "addBacklog", "pullToBriefing", "addPassenger"]) {
+    for (const type of ["startNow", "pullToBriefing"]) {
       assert.equal(blockedTarget(fleet, { type, acId: "A" }, now), true, type);
       assert.equal(blockedTarget(fleet, { type, acId: "A" }, at(12, 25)), false, type + " nach der Sperre");
     }
     assert.equal(blockedTarget(fleet, { type: "moveGroup", toAcId: "A", toWhere: "active" }, now), true);
     assert.equal(blockedTarget(fleet, { type: "moveGroup", toAcId: "A", toWhere: "backlog" }, now), false);
     assert.equal(blockedTarget(fleet, { type: "addBlock", acId: "A" }, now), false);
+  });
+
+  test("ins Backlog buchen und Dazubuchen gehen auch während der Sperre", () => {
+    const now = at(12, 5);
+    for (const type of ["addBacklog", "addPassenger"]) assert.equal(blockedTarget([frei], { type, acId: "A" }, now), false, type);
   });
 });
 

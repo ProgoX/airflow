@@ -9,6 +9,9 @@
  * ================================================================== */
 export const PRINT_MODES = ["local", "station"];
 export const printModeOf = (config) => (config && config.printMode === "station" ? "station" : "local");
+/* Jedes Gerät darf selbst wählen, wo es druckt („local“ oder „station“,
+   im Browser gemerkt). Ohne eigene Wahl gilt der Standard des Admins. */
+export const effectivePrintMode = (config, deviceChoice) => (PRINT_MODES.includes(deviceChoice) ? deviceChoice : printModeOf(config));
 
 const MAX_JOBS = 50;
 const DONE_KEEP_MS = 3 * 3600 * 1000;
