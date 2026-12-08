@@ -292,7 +292,8 @@ export function blockedTarget(fleet, a, nowMs) {
       return isBlockedNow(byId(a.acId), nowMs);
     case "moveGroup":
       return a.toWhere === "active" && isBlockedNow(byId(a.toAcId), nowMs);
-    case "takeoff":
+    case "takeoff": case "board":
+      // Läuft der Flug in eine Sperre, wird erst danach geboardet (und gestartet).
       return !!takeoffBlockedUntil(byId(a.acId), nowMs);
     default:
       return false;
@@ -664,8 +665,10 @@ export function applyAction(fleet, a) {
         return { ...ac, active: { ...g, briefingTs: a.ts, ...byOf(a) }, status: "briefing", cycleStartTs: a.ts, lastLanded: null, backlog: bl.filter((x) => x.id !== g.id) };
       });
     case "board":
-      // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew).
-      return map(a.acId, (ac) => (ac.active && ac.status === "briefing" ? { ...ac, status: "boarded", active: { ...ac.active, boardedTs: a.ts } } : ac));
+      // Gäste sitzen im Flieger: nur aus dem Briefing heraus (Groundcrew) –
+      // und nicht, solange der Flug noch in eine Sperre laufen würde: dann
+      // wird gebrieft und erst ab Sperrende eingestiegen.
+      return map(a.acId, (ac) => (ac.active && ac.status === "briefing" && !takeoffBlockedUntil(ac, a.ts) ? { ...ac, status: "boarded", active: { ...ac.active, boardedTs: a.ts } } : ac));
     case "takeoff":
       // Gestartet wird aus „Geboarded“ (Gäste sitzen im Flieger) – und nur,
       // wenn der Flug nicht in eine Sperre läuft (siehe takeoffBlockedUntil).

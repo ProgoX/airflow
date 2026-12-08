@@ -28,6 +28,16 @@ describe("Umlauf läuft in eine Sperre", () => {
   });
 });
 
+describe("Boarding erst nach der Sperre", () => {
+  it("im Briefing: Geboarded wird bis Sperrende abgelehnt (Reducer und Server)", () => {
+    const f = [ac({ status: "briefing", active: grp, blocks: [tank] })];
+    assert.equal(applyAction(f, { type: "board", acId: "A", ts: at(14, 25) })[0].status, "briefing");
+    assert.equal(blockedTarget(f, { type: "board", acId: "A" }, at(14, 25)), true);
+    assert.equal(applyAction(f, { type: "board", acId: "A", ts: at(14, 45) })[0].status, "boarded");
+    assert.equal(applyAction(f, { type: "board", acId: "A", ts: at(14, 5) })[0].status, "boarded", "ohne Konflikt sofort");
+  });
+});
+
 describe("Sperre „nach der Landung“", () => {
   const la = { id: "L", afterLanding: true, min: 15, reason: "Tanken" };
   it("gültige und ungültige Formen", () => {

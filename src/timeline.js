@@ -5,7 +5,7 @@
  *  Sperren. Die gemeinsame Achse reicht vom frühesten bis zum letzten
  *  Ereignis – nicht länger.
  * ================================================================== */
-import { slotTimes, blockRanges } from "./slots.js";
+import { slotTimes, blockRanges, earliestTakeoffMs, flightMsOf } from "./slots.js";
 
 const MIN = 60000;
 const cycleMs = (ac) => (Number(ac && ac.cycleMin) > 0 ? Number(ac.cycleMin) : 40) * MIN;
@@ -15,11 +15,24 @@ export function buildTimeline(fleet, nowMs) {
     const cyc = cycleMs(ac);
     const items = [];
     const paused = ac.status === "aus";
+    const blocksNow = paused ? [] : blockRanges(ac, nowMs);
     if (ac.active) {
       const kind = ac.status === "luft" ? "luft" : ac.status === "boarded" ? "boarded" : "briefing";
       const s = ac.cycleStartTs || ac.active.briefingTs || nowMs;
       // Überfälliger Flug: Balken reicht mindestens bis jetzt.
-      items.push({ kind, g: ac.active, s, e: Math.max(s + cyc, kind === "luft" ? nowMs + MIN : s + cyc) });
+      let e = Math.max(s + cyc, kind === "luft" ? nowMs + MIN : s + cyc);
+      // Wartet die Gruppe auf das Ende einer Sperre: Block bis zur Sperre,
+      // danach ein eigener Block „Start ab …“ – nichts überlappt.
+      const hold = kind !== "luft" ? earliestTakeoffMs(ac, nowMs) : nowMs;
+      if (kind !== "luft" && hold > nowMs + MIN) {
+        const first = blocksNow.find((b) => b.e <= hold && b.e > s);
+        items.push({ kind, g: ac.active, s, e: Math.max(s + MIN, first ? Math.min(e, first.s) : nowMs) });
+        items.push({ kind: "start", g: ac.active, s: hold, e: hold + flightMsOf(ac) });
+      } else {
+        const cut = blocksNow.find((b) => b.s > s && b.s < e);
+        if (cut && kind !== "luft") e = cut.s;
+        items.push({ kind, g: ac.active, s, e });
+      }
     }
     const st = slotTimes(ac, nowMs);
     if (ac.next && st.nextStart != null) items.push({ kind: "next", g: ac.next, s: st.nextStart, e: st.nextStart + cyc });
@@ -29,7 +42,7 @@ export function buildTimeline(fleet, nowMs) {
       // Außer Betrieb: keine Slot-Zeit – die Gruppen stehen ohne Zeit da.
       items.push({ kind: "backlog", g, bi, s: s == null ? null : s, e: s == null ? null : s + cyc });
     });
-    const blocks = paused ? [] : blockRanges(ac, nowMs).map((b) => ({ id: b.id, reason: b.reason || "", s: b.s, e: b.e, afterLanding: !!b.afterLanding }));
+    const blocks = blocksNow.map((b) => ({ id: b.id, reason: b.reason || "", s: b.s, e: b.e, afterLanding: !!b.afterLanding }));
     return { ac, items, blocks, paused };
   });
 
