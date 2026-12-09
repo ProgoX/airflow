@@ -21,6 +21,7 @@ import { normalizePhone, maskPhone, findBooking, dueSms, purgeSmsData, startOfDa
 import { sendSms, tokenConfigured } from "./sms.js";
 import { sendWhatsApp, waConfigured, waWebhookConfigured, verifyChallenge, validSignature, getDisplayNumber, cachedDisplayNumber } from "./whatsapp.js";
 import { renderPrivacyPage } from "./privacyPage.js";
+import { guestLinksOf } from "../src/guestLinks.js";
 import { makeJob, claimJob, finishJob, reprintJob, pruneJobs } from "../src/printJobs.js";
 import { setManual, manualDone, dayKey } from "../src/checklist.js";
 import { parseWebhook, handleIncoming, openWaIds, purgeWaLinks, waLinksForClient, maskWa } from "../src/waLogic.js";
@@ -535,7 +536,7 @@ app.get(/^\/datenschutz\/?$/, (req, res) => {
 });
 
 app.get("/api/branding", (_req, res) => {
-  res.json({ title: APP_TITLE, subtitle: state.config.subtitle || "" });
+  res.json({ title: APP_TITLE, subtitle: state.config.subtitle || "", links: guestLinksOf(state.config) });
 });
 
 app.post("/api/login", (req, res) => {

@@ -24,7 +24,7 @@ function setUrlTicket(t) {
 }
 
 export default function GuestStatus() {
-  const [brand, setBrand] = useState({ title: "Airflow", subtitle: "" });
+  const [brand, setBrand] = useState({ title: "Airflow", subtitle: "", links: [] });
   const [input, setInput] = useState("");
   const [ticket, setTicket] = useState("");
   const [data, setData] = useState(null);       // letzte gültige Antwort
@@ -34,7 +34,7 @@ export default function GuestStatus() {
 
   useEffect(() => {
     fetch("/api/branding").then((r) => r.json()).then((d) => {
-      if (d) { setBrand({ title: d.title || "Airflow", subtitle: d.subtitle || "" }); document.title = `Status · ${d.title || "Airflow"}`; }
+      if (d) { setBrand({ title: d.title || "Airflow", subtitle: d.subtitle || "", links: Array.isArray(d.links) ? d.links : [] }); document.title = `Status · ${d.title || "Airflow"}`; }
     }).catch(() => {});
     let start = "";
     try { start = clean(new URL(location.href).searchParams.get("t")); } catch (_) {}
@@ -112,10 +112,31 @@ export default function GuestStatus() {
           </footer>
         </>
       )}
+      <InfoLinks links={brand.links} />
       <p className="g-privacy"><a href="/datenschutz">Datenschutz</a></p>
     </div>
   );
 }
+
+/* Infos & Links (Admin pflegt sie in den Einstellungen). Nur https –
+   der Server prüft das schon beim Speichern, hier noch einmal zur Sicherheit. */
+function InfoLinks({ links }) {
+  const list = (links || []).filter((l) => l && typeof l.url === "string" && l.url.toLowerCase().startsWith("https://") && l.title);
+  if (!list.length) return null;
+  return (
+    <section className="g-links" aria-label="Mehr erfahren">
+      <h3>Mehr erfahren</h3>
+      {list.map((l, i) => (
+        <a key={i} className="g-link" href={l.url} target="_blank" rel="noopener noreferrer">
+          <span className="g-link-title">{l.title} <span aria-hidden="true">↗</span></span>
+          {l.text && <span className="g-link-text">{l.text}</span>}
+          <span className="g-link-host">{hostOf(l.url)}</span>
+        </a>
+      ))}
+    </section>
+  );
+}
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (_) { return ""; } };
 
 function Result({ d }) {
   if (!d.found) {
@@ -204,6 +225,14 @@ html,body{margin:0;background:#F2F5F8;}
 .g-note{margin:12px 2px 0;font-size:14px;color:var(--txt2);}
 .g-foot{margin-top:16px;display:flex;flex-direction:column;gap:10px;font-size:13px;color:var(--txt2);}
 .g-foot-btns{display:flex;gap:10px;flex-wrap:wrap;}
+.g-links{margin-top:22px;display:flex;flex-direction:column;gap:10px;}
+.g-links h3{margin:0 2px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--txt2);}
+.g-link{display:flex;flex-direction:column;gap:3px;background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:14px 16px;text-decoration:none;color:var(--txt);}
+.g-link:active,.g-link:hover{border-color:#22D3EE;}
+.g-link-title{font-size:16px;font-weight:700;}
+.g-link-text{font-size:14px;line-height:1.4;color:var(--txt2);}
+.g-link-host{font-size:12px;color:#0E9FB8;font-weight:600;}
+@media (prefers-color-scheme: dark){.g-link-host{color:#22D3EE;}}
 .g-privacy{text-align:center;margin:24px 0 0;font-size:13px;}
 .g-privacy a{color:var(--txt2);}
 `;

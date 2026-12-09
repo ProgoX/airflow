@@ -7,6 +7,7 @@ import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
 import { normalizePhone, fillTemplate, smsParts, templateVars, findBooking, groupName, isValidSender, SMS_PLACEHOLDERS } from "./smsLogic.js";
 import { toCsv } from "./csv.js";
+import { DEFAULT_GUEST_LINKS, GUEST_LINKS_MAX, GUEST_LINK_TITLE_MAX, GUEST_LINK_TEXT_MAX, GUEST_LINK_URL_MAX, guestLinkUrlOk, guestLinksOf } from "./guestLinks.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
@@ -3033,6 +3034,50 @@ function GuestStatusSettings({ cfg, onSaveConfig }) {
           </div>
         </div>
       )}
+      {on && <GuestLinksEditor cfg={cfg} onSaveConfig={onSaveConfig} />}
+    </div>
+  );
+}
+
+/* Infos & Links für die Gäste-Statusseite: Titel, kurzer Text, https-Link. */
+function GuestLinksEditor({ cfg, onSaveConfig }) {
+  const saved = guestLinksOf(cfg);
+  const [rows, setRows] = useState(saved);
+  const [done, setDone] = useState(false);
+  const savedKey = JSON.stringify(saved);
+  useEffect(() => { setRows(JSON.parse(savedKey)); }, [savedKey]);
+  const clean = rows.map((r) => ({ title: r.title.trim(), text: r.text.trim(), url: r.url.trim() }));
+  const rowErr = (r) => (!r.title ? "Titel fehlt" : !guestLinkUrlOk(r.url) ? "Link muss mit https:// beginnen" : "");
+  const errs = clean.map(rowErr);
+  const dirty = JSON.stringify(clean) !== savedKey;
+  const set = (i, k, v) => { setDone(false); setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r))); };
+  const move = (i, d) => setRows((rs) => { const n = [...rs]; const j = i + d; if (j < 0 || j >= n.length) return rs; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  const save = () => { onSaveConfig({ guestLinks: clean }); setDone(true); };
+  return (
+    <div className="rb-guest-links">
+      <label className="rb-guest-links-head">Infos & Links für Gäste</label>
+      <p className="rb-hint" style={{ margin: "0 0 6px" }}>Stehen unten auf der Statusseite unter „Mehr erfahren“ – z. B. Verein, Flugplatz, Veranstaltung.</p>
+      {rows.map((r, i) => (
+        <div key={i} className="rb-guest-link-row">
+          <div className="rb-guest-link-fields">
+            <input placeholder="Titel" value={r.title} maxLength={GUEST_LINK_TITLE_MAX} onChange={(e) => set(i, "title", e.target.value)} />
+            <input placeholder="Kurzer Text (optional)" value={r.text} maxLength={GUEST_LINK_TEXT_MAX} onChange={(e) => set(i, "text", e.target.value)} />
+            <input placeholder="https://…" value={r.url} maxLength={GUEST_LINK_URL_MAX} inputMode="url" onChange={(e) => set(i, "url", e.target.value)} />
+            {errs[i] && <span className="rb-guest-link-err">{errs[i]}</span>}
+          </div>
+          <div className="rb-guest-link-btns">
+            <button className="rb-icon-btn" title="Nach oben" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={15} /></button>
+            <button className="rb-icon-btn" title="Nach unten" disabled={i === rows.length - 1} onClick={() => move(i, 1)}><ChevronDown size={15} /></button>
+            <button className="rb-icon-btn" title="Entfernen" onClick={() => { setDone(false); setRows((rs) => rs.filter((_, j) => j !== i)); }}><Trash2 size={15} /></button>
+          </div>
+        </div>
+      ))}
+      <div className="rb-guest-links-actions">
+        <button className="rb-secondary" disabled={rows.length >= GUEST_LINKS_MAX} onClick={() => { setDone(false); setRows((rs) => [...rs, { title: "", text: "", url: "https://" }]); }}><Plus size={15} /> Link hinzufügen</button>
+        <button className="rb-secondary" onClick={() => { setDone(false); setRows(DEFAULT_GUEST_LINKS.map((l) => ({ ...l }))); }}><RotateCcw size={15} /> Vorgabe</button>
+        <button className="rb-primary" disabled={!dirty || errs.some(Boolean)} onClick={save}><Check size={15} /> Links speichern</button>
+        {done && !dirty && <span className="rb-hint" style={{ margin: 0 }}>Gespeichert.</span>}
+      </div>
     </div>
   );
 }
@@ -3925,6 +3970,14 @@ const CSS = `
 .rb-msg-ok,.rb-msg-open{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;border:1px solid;}
 .rb-msg-ok{color:#2DD46A;border-color:rgba(45,212,106,.45);}
 .rb-msg-open{color:var(--txt2);border-color:var(--line);}
+.rb-guest-links{margin-top:12px;display:flex;flex-direction:column;gap:8px;}
+.rb-guest-links-head{font-weight:700;font-size:13px;}
+.rb-guest-link-row{display:flex;gap:8px;align-items:flex-start;padding:8px;border:1px solid var(--line, #293643);border-radius:10px;}
+.rb-guest-link-fields{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
+.rb-guest-link-fields input{width:100%;box-sizing:border-box;}
+.rb-guest-link-btns{display:flex;flex-direction:column;gap:4px;}
+.rb-guest-link-err{font-size:12px;color:#F87171;}
+.rb-guest-links-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
 .rb-guest-status-box{display:flex;gap:14px;align-items:flex-start;margin-top:8px;flex-wrap:wrap;}
 .rb-guest-qr{width:104px;height:104px;flex:0 0 104px;background:#fff;border-radius:8px;padding:4px;}
 .rb-guest-qr svg{width:100%;height:100%;display:block;}

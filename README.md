@@ -84,6 +84,10 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   (120/min). In den Einstellungen gibt es Link, QR-Vorschau und „QR-Schild
   drucken“ (A4). Die geschätzte Zeit kommt aus derselben Slot-Rechnung wie
   das Board (`src/slots.js`).
+  Darunter steht „Mehr erfahren“ mit Infos & Links (vorbelegt: Akaflieg
+  Freiburg, edtf.info, Open Airport Freiburg). Admins pflegen die Liste unter
+  dem Schalter der Statusseite – Titel, kurzer Text, Link; nur `https://`,
+  höchstens 8 Einträge (`src/guestLinks.js`).
 * **Info-Symbol bei voller Warteliste:** ab einer einstellbaren Zahl wartender
   Gruppen (Einstellungen → Anzeige & Texte, Standard 3) zeigen Kachel und
   Buchungs-Tab ein Info-Symbol; bei der Buchung erscheint ein Hinweis mit der
