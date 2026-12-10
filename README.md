@@ -611,6 +611,7 @@ src/main.jsx            Einstiegspunkt: /status → Gästeseite, sonst Board (je
 server/server.js        Express + WebSocket-Sync, Auth, Rollen, JSON-Persistenz
 app.cjs                 CommonJS-Startwrapper für konsoleH
 index.html              Vite-Einstiegspunkt
+public/                 Favicon (SVG/PNG), Apple-Touch-Icon, Web-Manifest – Vite kopiert sie nach dist/
 vite.config.js          Build-Konfiguration (Ausgabe nach dist/)
 data/                   Laufzeitdaten (nicht im Repo)
 ```
