@@ -39,6 +39,19 @@ Kein Installieren auf den Geräten – einfach die URL im Browser öffnen.
   mit Hebelarmen, CG-Grenzen). Die Buchung zeigt automatisch nur die Flieger,
   die bei den eingegebenen Gästegewichten masse- **und** schwerpunktmäßig
   passen, inkl. vorgeschlagener Sitzverteilung.
+* **Pilot-Link** (Admin, *Flotte → Link für Pilot erzeugen*): Link mit
+  optionaler Notiz an einen Piloten schicken. Er öffnet `/pilot?t=…` ohne
+  Anmeldung, trägt Flieger, Pilotendaten und W&B ein, kann beliebig oft
+  zwischenspeichern und sendet final ab (danach gesperrt). In der
+  Flottenliste steht bis dahin ein Platzhalter („Wartet auf Eintrag“ →
+  „Bereit zur Prüfung“). Der Admin prüft im W&B-Editor, legt Umlaufzeit,
+  Flugdauer und Farbe fest und gibt frei – erst dann ist der Flieger in der
+  Flotte und auf dem Board. „Zurück an Pilot“ öffnet das Formular wieder.
+  Links gelten 30 Tage.
+* **Einzelne Flieger exportieren/importieren**: in der Flottenliste pro
+  Flieger als `flieger-KENNZEICHEN.json`; *Flieger importieren* legt ihn neu
+  an oder aktualisiert bei gleichem Kennzeichen Stammdaten und W&B
+  (Buchungen und Statistik bleiben).
 * **Sitzverteilung manuell ändern** (nur Dispatch/Admin): im Detail-Dialog
   über „Sitze" – für Gruppen im Backlog und im Briefing, nicht mehr in der
   Luft. Das geht ausdrücklich **auch gegen W&B**: dann ist eine bewusste

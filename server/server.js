@@ -13,6 +13,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pbkdf2Sync, randomBytes, createHash, timingSafeEqual } from "crypto";
+import { createPilotRequest, pilotFormView, pilotSave, pilotReopen, approveToAircraft, pilotRequestExpired, NOTE_MAX } from "../src/aircraftData.js";
 import { seedFleet, applyAction, earlyBriefMinOf, DEFAULT_CONFIG, applyConfig, isConfigAction, smsConfig, duplicateTickets, mayPerformAction, can, rightsConfig, blockedTarget, redactFleetForViewer, checkAction, TEXT_CONFIG_KEYS, configValueOk, APP_TITLE } from "../src/boardLogic.js";
 import { createLoginLimiter } from "./loginLimiter.js";
 import { guestStatus } from "../src/guestStatus.js";
@@ -339,6 +340,7 @@ setInterval(() => {
   limiter.prune(now);
   accountLimiter.prune(now);
   guestLimiter.prune(now);
+  pilotLimiter.prune(now);
   pruneAudit(now);
   kickRevokedSockets();
 }, 60 * 60 * 1000).unref?.();
@@ -356,7 +358,7 @@ function loadState() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA, "utf8"));
     // Altformat: nur Flotten-Array
-    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null };
+    if (Array.isArray(raw) && raw.length) return { fleet: raw, config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null, pilotRequests: [] };
     // Neuformat: { fleet, config, smsLog?, waLinks? } – smsLog/waLinks sind optional
     const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
     if (raw && Array.isArray(raw.fleet) && raw.fleet.length)
@@ -365,9 +367,10 @@ function loadState() {
         messages: pruneMessages(raw.messages, Date.now()),
         waLinks: obj(raw.waLinks),
         printJobs: pruneJobs(Array.isArray(raw.printJobs) ? raw.printJobs : [], Date.now()),
-        checklist: raw.checklist && typeof raw.checklist === "object" ? raw.checklist : null };
+        checklist: raw.checklist && typeof raw.checklist === "object" ? raw.checklist : null,
+        pilotRequests: Array.isArray(raw.pilotRequests) ? raw.pilotRequests.filter((r) => r && typeof r.token === "string") : [] };
   } catch (_) {}
-  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null };
+  return { fleet: seedFleet(), config: { ...DEFAULT_CONFIG }, smsLog: {}, messages: [], waLinks: {}, printJobs: [], checklist: null, pilotRequests: [] };
 }
 let state = loadState();
 
@@ -526,6 +529,78 @@ app.get("/api/guest-status", (req, res) => {
   if (!ticket.trim()) return res.status(400).json({ error: "Ticketnummer fehlt" });
   const now = Date.now();
   res.json({ ...guestStatus(state.fleet, ticket, now), now });
+});
+
+/* Pilot-Links: der Admin erzeugt einen Link, der Pilot trägt auf /pilot
+   seine Flieger- und Pilotendaten ein (Zwischenspeichern, dann final
+   absenden), der Admin prüft und gibt frei. Bis dahin steht in der
+   Flottenliste nur ein Platzhalter. Regeln in src/aircraftData.js.
+   Der Token (24 Byte) ist der einzige Zugang zur Anfrage; die öffentliche
+   Seite ist gedrosselt wie die Gäste-Statusseite. */
+const pilotLimiter = createLoginLimiter({ max: 60, windowMs: 60 * 1000, lockMs: 2 * 60 * 1000 });
+const pilotReqByToken = (t) => (typeof t === "string" && t.length >= 32 && t.length <= 64)
+  ? state.pilotRequests.find((r) => r.token.length === t.length && timingSafeEqual(Buffer.from(r.token), Buffer.from(t))) : null;
+const pilotReqById = (id) => state.pilotRequests.find((r) => r.id === id);
+const savePilotRequests = (list) => { state.pilotRequests = list; persist(); broadcast(); };
+function pilotThrottled(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  const ip = req.ip || "";
+  const sec = pilotLimiter.blockedSec(ip);
+  if (sec) { res.setHeader("Retry-After", String(sec)); res.status(429).json({ errors: ["Zu viele Anfragen – bitte kurz warten."] }); return true; }
+  pilotLimiter.noteFail(ip);
+  return false;
+}
+
+app.post("/api/pilot-requests", auth, requireAdmin, (req, res) => {
+  const note = typeof req.body?.note === "string" ? req.body.note.slice(0, NOTE_MAX) : "";
+  const r = createPilotRequest({ id: randomBytes(8).toString("hex"), token: randomBytes(24).toString("hex"), note, by: req.user.username, now: Date.now() });
+  savePilotRequests([...state.pilotRequests, r]);
+  audit("pilot_link_created", { by: req.user.username, id: r.id });
+  res.json({ id: r.id, token: r.token });
+});
+app.delete("/api/pilot-requests/:id", auth, requireAdmin, (req, res) => {
+  if (!pilotReqById(req.params.id)) return res.status(404).json({ error: "Nicht gefunden" });
+  savePilotRequests(state.pilotRequests.filter((r) => r.id !== req.params.id));
+  audit("pilot_link_deleted", { by: req.user.username, id: clip(req.params.id) });
+  res.json({ ok: true });
+});
+app.post("/api/pilot-requests/:id/reopen", auth, requireAdmin, (req, res) => {
+  const r = pilotReqById(req.params.id);
+  if (!r) return res.status(404).json({ error: "Nicht gefunden" });
+  savePilotRequests(state.pilotRequests.map((x) => (x.id === r.id ? pilotReopen(x, Date.now()) : x)));
+  audit("pilot_link_reopened", { by: req.user.username, id: r.id });
+  res.json({ ok: true });
+});
+app.post("/api/pilot-requests/:id/approve", auth, requireAdmin, (req, res) => {
+  const r = pilotReqById(req.params.id);
+  if (!r) return res.status(404).json({ error: "Nicht gefunden" });
+  if (r.status !== "submitted") return res.status(409).json({ errors: ["Der Pilot hat noch nicht final abgesendet."] });
+  const out = approveToAircraft(state.fleet, req.body?.ac, randomBytes(4).toString("hex"));
+  if (!out.ok) return res.status(400).json({ errors: out.errors });
+  state.fleet = [...state.fleet, out.ac];
+  state.pilotRequests = state.pilotRequests.filter((x) => x.id !== r.id);
+  persist(); broadcast();
+  audit("pilot_link_approved", { by: req.user.username, id: r.id, reg: clip(out.ac.reg, 12) });
+  res.json({ ok: true, acId: out.ac.id });
+});
+
+app.get("/api/pilot-form", (req, res) => {
+  if (pilotThrottled(req, res)) return;
+  const r = pilotReqByToken(String(req.query.t || ""));
+  if (!r) return res.status(404).json({ errors: ["Dieser Link ist nicht (mehr) gültig."] });
+  const now = Date.now();
+  if (pilotRequestExpired(r, now)) return res.status(410).json({ errors: ["Dieser Link ist abgelaufen. Bitte beim Admin einen neuen anfordern."] });
+  res.json({ ...pilotFormView(r, now), title: APP_TITLE });
+});
+app.post("/api/pilot-form", (req, res) => {
+  if (pilotThrottled(req, res)) return;
+  const r = pilotReqByToken(String(req.body?.t || ""));
+  const now = Date.now();
+  const out = pilotSave(r, req.body?.data, req.body?.final === true, now);
+  if (!out.ok) return res.status(out.status).json({ errors: out.errors });
+  savePilotRequests(state.pilotRequests.map((x) => (x.id === r.id ? out.req : x)));
+  audit(out.req.status === "submitted" ? "pilot_form_submitted" : "pilot_form_saved", { id: r.id, reg: clip(out.req.data.reg, 12) });
+  res.json(pilotFormView(out.req, now));
 });
 
 /* Datenschutzseite: öffentlich, fertiges HTML (Meta prüft die URL ohne JS). */
@@ -1111,9 +1186,9 @@ app.post("/api/whatsapp/webhook", (req, res) => {
 const CACHE_EWIG = "public, max-age=31536000, immutable";
 /* /status/ → /status: Vite baut mit base "./" (relative Asset-Pfade); unter
    /status/ würden die Assets sonst unter /status/assets/... gesucht. */
-app.get(/^\/status\/+$/, (req, res) => {
+app.get(/^\/(status|pilot)\/+$/, (req, res) => {
   const q = req.originalUrl.indexOf("?");
-  res.redirect(301, "/status" + (q >= 0 ? req.originalUrl.slice(q) : ""));
+  res.redirect(301, "/" + req.params[0] + (q >= 0 ? req.originalUrl.slice(q) : ""));
 });
 
 if (fs.existsSync(DIST)) {
@@ -1184,6 +1259,8 @@ function sendState(ws, u) {
       printStationOnline: printStationOnline(),
       // Checkliste nur für den Admin (Häkchen von heute).
       checklist: u.role === "admin" ? { date: dayKey(Date.now()), done: manualDone(state.checklist, Date.now()) } : null,
+      // Pilot-Links (Platzhalter in der Flottenliste) enthalten den Zugangs-Token – nur für den Admin.
+      pilotRequests: u.role === "admin" ? state.pilotRequests : [],
       role: u.role, username: u.username, userId: u.id,
     }));
   } catch (_) {}
@@ -1355,6 +1432,7 @@ wss.on("connection", (ws, req) => {
       }
     }
     // Buchungen weg -> ihre SMS-Vermerke auch (Datenschutz).
+    if (m.type === "reset") state.pilotRequests = [];
     if (m.type === "endOfDay" || m.type === "reset") { state.smsLog = {}; state.messages = []; state.waLinks = {}; state.printJobs = []; }
     persist();
     broadcast();
