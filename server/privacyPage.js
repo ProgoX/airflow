@@ -20,6 +20,7 @@ export function renderPrivacyPage({ config, origin, appTitle }) {
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Datenschutz · ${esc(appTitle)}</title>
 <meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--bg:#F2F5F8;--card:#fff;--txt:#16242F;--txt2:#566879;--line:#D6DEE6;--acc:#0E7490}
 @media (prefers-color-scheme:dark){:root{--bg:#0C1116;--card:#141C24;--txt:#E9F0F5;--txt2:#8DA0B0;--line:#293643;--acc:#22D3EE}}
