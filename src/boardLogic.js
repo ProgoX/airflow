@@ -5,6 +5,7 @@
  *  bereits mit (clientseitig erzeugt) → deterministisch.
  * ================================================================== */
 import { hmToMs, blockRanges, slotTimes, earliestTakeoffMs, expectedLandingMs, fixedBlockRanges, earlyBriefFromMs } from "./slots.js";
+import { DEFAULT_GUEST_LINKS, guestLinksOk } from "./guestLinks.js";
 
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
@@ -144,6 +145,7 @@ export const DEFAULT_CONFIG = {
   autoPrint: true,
   printMode: "local", // "local": auf dem eigenen Gerät · "station": an der Druckstation
   guestStatus: false, // öffentliche Gäste-Statusseite (/status) – standardmäßig aus
+  guestLinks: DEFAULT_GUEST_LINKS, // Infos & Links auf der Gäste-Statusseite
   // Datenschutzseite (/datenschutz): Verantwortlicher (mehrzeilig), Kontakt, SMS-Dienstleister
   privacyController: "",
   privacyEmail: "",
@@ -155,12 +157,13 @@ export const DEFAULT_CONFIG = {
    übernommen – damit hätte, wer Anzeige-Texte ändern darf, auch die
    Rechte-Tabelle oder die SMS-Einstellungen überschreiben können. */
 // "title" fehlt bewusst: der Titel ist fest (APP_TITLE) und wird ignoriert.
-export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "earlyBriefMin", "guestStatus", "printMode", "privacyController", "privacyEmail", "privacySmsProvider"];
+export const TEXT_CONFIG_KEYS = ["subtitle", "eventName", "autoPrint", "backlogWarn", "earlyBriefMin", "guestStatus", "guestLinks", "printMode", "privacyController", "privacyEmail", "privacySmsProvider"];
 export const CONFIG_TEXT_MAX = 120;
 export const PRIVACY_CONTROLLER_MAX = 400;
 export const configValueOk = (k, v) => (k === "autoPrint" || k === "guestStatus" ? typeof v === "boolean"
   : k === "privacyController" ? typeof v === "string" && v.length <= PRIVACY_CONTROLLER_MAX
   : k === "privacyEmail" ? typeof v === "string" && (v === "" || /^[^\s@<>"]{1,64}@[^\s@<>"]{1,190}\.[a-z]{2,}$/i.test(v))
+  : k === "guestLinks" ? guestLinksOk(v)
   : k === "printMode" ? v === "local" || v === "station"
   : k === "backlogWarn" ? Number.isInteger(v) && v >= 1 && v <= 50
   : k === "earlyBriefMin" ? Number.isInteger(v) && v >= 0 && v <= 60
