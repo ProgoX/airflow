@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Link2, Hourglass, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, takeoffBlockedUntil, fixedBlockRanges, canBriefNext, earlyBriefMinOf, earlyBriefFromMs, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
@@ -16,6 +16,7 @@ import { WA_START_TEXT } from "./waLogic.js";
 import { guestListRows, filterGuestRows, GUEST_STATE_LABEL } from "./guestList.js";
 import { crewStatus, readyAircraft, nudgeText } from "./crew.js";
 import { buildTimeline, timelineTicks } from "./timeline.js";
+import { exportAircraft, aircraftFileName, parseAircraftFile, importTarget, importPatch, newAircraft, draftFromRequest, pilotRequestExpired, wbCheck, NOTE_MAX } from "./aircraftData.js";
 
 /* Merker im Browser: dieses Gerät ist die Druckstation. */
 const STATION_KEY = "rb_print_station";
@@ -798,6 +799,7 @@ function Board() {
   const [smsLog, setSmsLog] = useState({});
   const [smsStatus, setSmsStatus] = useState(null);
   const [waLinks, setWaLinks] = useState({}); // WhatsApp-Chats je Buchung (Nummer gekürzt)
+  const [pilotRequests, setPilotRequests] = useState([]); // offene Pilot-Links (nur Admin)
   const [messages, setMessages] = useState({ inbox: [], sent: [] });
   const [showMessages, setShowMessages] = useState(false);
   const [ackBusy, setAckBusy] = useState(false);
@@ -924,6 +926,7 @@ function Board() {
             setPrintJobs(Array.isArray(m.printJobs) ? m.printJobs : []);
             setStationOnline(!!m.printStationOnline);
             setChecklist(m.checklist || null);
+            setPilotRequests(Array.isArray(m.pilotRequests) ? m.pilotRequests : []);
             if (m.smsStatus) setSmsStatus(m.smsStatus);
             if (m.messages) setMessages(m.messages);
             if (m.role) {
@@ -1317,7 +1320,7 @@ function Board() {
           onRemovePassenger={doRemovePassenger} onMoveGroup={doMoveGroup} onSetSeating={doSetSeating} />
       )}
       {smsTarget && <SmsDialog ac={smsTarget.ac} g={smsTarget.g} onClose={() => setSmsFor(null)} />}
-      {showFleet && <FleetModal fleet={fleet} cfg={cfg} perm={perm} isAdmin={uiRole === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
+      {showFleet && <FleetModal fleet={fleet} pilotRequests={pilotRequests} cfg={cfg} perm={perm} isAdmin={uiRole === "admin"} onSaveConfig={saveConfig} onSmsAction={dispatch} onImportFleet={importFleet} onEndOfDay={endOfDay} onClose={() => setShowFleet(false)}
         onSaveAircraft={saveAircraft} onSetFleetTimes={setFleetTimes} onCreateAircraft={createAircraft} onRemoveAircraft={removeAircraft} onReset={resetFleet} />}
       {showMessages && <MessagesModal sent={messages.sent || []} onClose={() => setShowMessages(false)} />}
       {(messages.inbox || []).length > 0 && (() => {
@@ -3082,7 +3085,7 @@ function GuestLinksEditor({ cfg, onSaveConfig }) {
   );
 }
 
-function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onSetFleetTimes, onCreateAircraft, onRemoveAircraft, onReset }) {
+function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfig, onSmsAction, onImportFleet, onEndOfDay, onClose, onSaveAircraft, onSetFleetTimes, onCreateAircraft, onRemoveAircraft, onReset }) {
   const [editId, setEditId] = useState(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmEod, setConfirmEod] = useState(false);
@@ -3162,6 +3165,56 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
     };
     reader.readAsText(file);
   };
+  /* Einzelner Flieger: Export als Datei, Import (neu oder gleiches
+     Kennzeichen = Stammdaten und W&B aktualisieren, Buchungen bleiben). */
+  const singleRef = useRef(null);
+  const exportOne = (a) => downloadFile(aircraftFileName(a), JSON.stringify(exportAircraft(a), null, 2), "application/json");
+  const onImportOne = (e) => {
+    const file = e.target.files && e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      let parsed;
+      try { parsed = parseAircraftFile(JSON.parse(reader.result)); } catch (_) { alert("Datei konnte nicht gelesen werden (kein gültiges JSON)."); return; }
+      if (parsed.errors.length) { alert("Flieger nicht importiert:\n• " + parsed.errors.join("\n• ")); return; }
+      const t = importTarget(fleet, parsed.data.reg);
+      if (t.mode === "update") {
+        if (confirm(`${parsed.data.reg} gibt es schon. Stammdaten und W&B aus der Datei übernehmen? Buchungen und Statistik bleiben.`)) onSaveAircraft(importPatch(t.acId, parsed.data, parsed.extra));
+      } else onCreateAircraft(newAircraft(parsed.data, parsed.extra));
+    };
+    reader.readAsText(file);
+  };
+
+  /* Pilot-Links: Admin erzeugt einen Link mit Notiz, der Pilot füllt aus,
+     der Admin prüft im W&B-Editor und gibt frei. */
+  const [linkDlg, setLinkDlg] = useState(null);     // { note, busy, link, error }
+  const [reviewId, setReviewId] = useState(null);
+  const [reviewErr, setReviewErr] = useState(null);
+  const pilotUrl = (r) => `${location.origin}/pilot?t=${r.token}`;
+  const createLink = async () => {
+    setLinkDlg((d) => ({ ...d, busy: true, error: "" }));
+    try {
+      const r = await apiFetch("/api/pilot-requests", { method: "POST", body: { note: linkDlg.note.trim() } });
+      const out = await r.json();
+      if (!r.ok) throw new Error(out.error || "Link konnte nicht erzeugt werden.");
+      setLinkDlg((d) => ({ ...d, busy: false, link: `${location.origin}/pilot?t=${out.token}` }));
+    } catch (e) { setLinkDlg((d) => ({ ...d, busy: false, error: e.message })); }
+  };
+  const reqAction = async (r, path, opts) => {
+    const res = await apiFetch(`/api/pilot-requests/${encodeURIComponent(r.id)}${path}`, opts);
+    const out = await res.json().catch(() => ({}));
+    return res.ok ? null : (out.errors || [out.error || "Fehlgeschlagen."]);
+  };
+  const removeReq = async (r) => { if (confirm(`Platzhalter${r.data?.reg ? " " + r.data.reg : ""} löschen? Der Link funktioniert danach nicht mehr.`)) await reqAction(r, "", { method: "DELETE" }); };
+  const reopenReq = async (r) => { await reqAction(r, "/reopen", { method: "POST", body: {} }); setReviewId(null); };
+  const approveReq = async (r, ac) => {
+    setReviewErr(null);
+    const err = await reqAction(r, "/approve", { method: "POST", body: { ac } });
+    if (err) setReviewErr(err); else setReviewId(null);
+  };
+  const copyText = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch (_) { return false; } };
+  const reviewing = reviewId ? pilotRequests.find((r) => r.id === reviewId) : null;
+
   const editing = editId ? fleet.find((a) => a.id === editId) : null;
 
   const save = (ac) => { onSaveAircraft(ac); setEditId(null); };
@@ -3179,6 +3232,13 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
   const doEndOfDay = () => { onEndOfDay(); setEditId(null); setConfirmEod(false); setEodExported(false); };
 
   if (editing) return <WBEditor ac={editing} readOnly={!isAdmin} onCancel={() => setEditId(null)} onSave={save} />;
+  if (reviewing) return (
+    <WBEditor key={reviewing.id + (reviewing.submittedTs || "")} ac={draftFromRequest(reviewing)} readOnly={!isAdmin || reviewing.status !== "submitted"}
+      title={`Prüfen · ${reviewing.data?.reg || "Neuer Flieger"}`} saveLabel="Freigeben & in die Flotte"
+      onCancel={() => { setReviewId(null); setReviewErr(null); }} onSave={(ac) => approveReq(reviewing, ac)}
+      top={<PilotReviewHead req={reviewing} errors={reviewErr} />}
+      footLeft={isAdmin && reviewing.status === "submitted" && <button className="rb-ghost" onClick={() => reopenReq(reviewing)}><Undo2 size={15} /> Zurück an Pilot</button>} />
+  );
 
   const totalBookings = fleet.reduce((n, a) => n + (a.active ? 1 : 0) + (a.backlog ? a.backlog.length : 0), 0);
   const totalFlights = fleet.reduce((n, a) => n + (a.flights || 0), 0);
@@ -3252,8 +3312,34 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
       <h4 style={{ margin: "0 0 10px" }}>Flotte</h4>
       <p className="rb-hint" style={{ marginTop: 0 }}>Pro Flieger die echten W&B-Werte aus POH / Wägebericht hinterlegen.</p>
       {isAdmin && fleet.length > 0 && <FleetTimes fleet={fleet} onApply={onSetFleetTimes} />}
-      {isAdmin && <div className="rb-io-row" style={{ marginBottom: 8 }}><button className="rb-secondary" onClick={create}><Plus size={15} /> Neuen Flieger anlegen</button><span className="rb-hint" style={{ margin: 0, alignSelf: "center" }}>oder bei einem Flieger <Copy size={12} /> zum Duplizieren</span></div>}
+      {isAdmin && <div className="rb-io-row" style={{ marginBottom: 8 }}>
+        <button className="rb-secondary" onClick={create}><Plus size={15} /> Neuen Flieger anlegen</button>
+        <button className="rb-secondary" onClick={() => setLinkDlg({ note: "", busy: false, link: "", error: "" })}><Link2 size={15} /> Link für Pilot erzeugen</button>
+        <button className="rb-secondary" onClick={() => singleRef.current && singleRef.current.click()}><Upload size={15} /> Flieger importieren</button>
+        <input ref={singleRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportOne} />
+        <span className="rb-hint" style={{ margin: 0, alignSelf: "center" }}>oder bei einem Flieger <Copy size={12} /> zum Duplizieren</span>
+      </div>}
       <div className="rb-fleet-list">
+        {isAdmin && pilotRequests.map((r) => {
+          const expired = pilotRequestExpired(r, Date.now());
+          const st = expired ? { t: "Link abgelaufen", c: "var(--txt3)" }
+            : r.status === "submitted" ? { t: "Eingegangen – bereit zur Prüfung", c: "#22D3EE" }
+            : r.status === "draft" ? { t: "Wartet auf Eintrag · Pilot hat zwischengespeichert", c: AMBER }
+            : { t: "Wartet auf Eintrag", c: AMBER };
+          return (
+            <div key={r.id} className="rb-fleet-row rb-fleet-pending">
+              <button className="rb-fleet-main" disabled={r.status !== "submitted" || expired} onClick={() => setReviewId(r.id)}
+                title={r.status === "submitted" ? "Angaben prüfen und freigeben" : "Noch nichts zum Prüfen da"}>
+                <span className="rb-fleet-reg">{r.data?.reg || "Neuer Flieger"}<em className="rb-ex"> · Platzhalter</em></span>
+                <span className="rb-fleet-type">{[r.data?.type, r.data?.pilotName].filter(Boolean).join(" · ") || "Pilot-Link"}{r.note ? ` — ${r.note}` : ""}</span>
+                <span className="rb-fleet-wb" style={{ color: st.c }}>{r.status === "submitted" && !expired ? <Check size={12} /> : <Hourglass size={12} />} {st.t}</span>
+              </button>
+              <button className="rb-mini" title="Link kopieren" aria-label="Link kopieren" onClick={async () => { if (!(await copyText(pilotUrl(r)))) prompt("Link kopieren:", pilotUrl(r)); }}><Link2 size={15} /></button>
+              {expired && <button className="rb-mini" title="Link wieder 30 Tage gültig machen" aria-label="Link verlängern" onClick={() => reopenReq(r)}><RotateCcw size={15} /></button>}
+              <button className="rb-mini danger" title="Platzhalter löschen" aria-label="Platzhalter löschen" onClick={() => removeReq(r)}><Trash2 size={15} /></button>
+            </div>
+          );
+        })}
         {fleet.map((a) => {
           const ok = wbComplete(a.wb);
           return (
@@ -3266,6 +3352,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
                   {a.example && <em className="rb-ex"> · Beispiel</em>}
                 </span>
               </button>
+              <button className="rb-mini" title={`${a.reg} als Datei exportieren`} aria-label={`${a.reg} exportieren`} onClick={() => exportOne(a)}><Download size={15} /></button>
               {isAdmin && <button className="rb-mini" title={`${a.reg} duplizieren (Typ, W&B und Zeiten übernehmen)`} aria-label={`${a.reg} duplizieren`} onClick={() => duplicate(a)}><Copy size={15} /></button>}
               {isAdmin && <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>}
             </div>
@@ -3282,7 +3369,7 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
           <button className="rb-secondary" onClick={exportDetailStats}><FileText size={15} /> Detailstatistik (CSV)</button>
           {isAdmin && <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={onImportFile} />}
         </div>
-        <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
+        <p className="rb-hint" style={{ margin: "8px 0 0" }}>Export = komplette Flotte als JSON (Backup/Restore). Einzelne Flieger exportierst du in der Flottenliste mit <Download size={11} />, importieren über „Flieger importieren“ oben. Statistik-CSV listet Flüge &amp; Gäste je Flieger.</p>
       </div>
       {perm.sms && <SmsSettings cfg={cfg} onAction={onSmsAction} />}
       <div className="rb-modal-foot">
@@ -3291,6 +3378,29 @@ function FleetModal({ fleet, cfg, perm, isAdmin, onSaveConfig, onSmsAction, onIm
         <button className="rb-go" onClick={onClose}>Fertig</button>
       </div>
     </Modal>
+
+    {linkDlg && (
+      <Modal onClose={() => setLinkDlg(null)} title="Link für Pilot erzeugen" accent="#22D3EE">
+        <div className="rb-form">
+          {!linkDlg.link ? <>
+            <p className="rb-hint" style={{ marginTop: 0 }}>Der Pilot öffnet den Link ohne Anmeldung, trägt Flieger, Pilotendaten und W&amp;B ein, kann zwischenspeichern und sendet final ab. In der Flottenliste steht bis zur Freigabe ein Platzhalter. Der Link gilt 30 Tage.</p>
+            <div className="rb-field"><label>Notiz an den Piloten (optional, erscheint oben auf seiner Seite)</label>
+              <textarea className="rb-comment" rows={3} maxLength={NOTE_MAX} value={linkDlg.note} placeholder="z. B. Bitte die DR 400 eintragen, Wägebericht vom März."
+                onChange={(e) => setLinkDlg({ ...linkDlg, note: e.target.value })} /></div>
+            {linkDlg.error && <div className="rb-empty2" style={{ color: RED }}>{linkDlg.error}</div>}
+          </> : <>
+            <p className="rb-hint" style={{ marginTop: 0 }}>Diesen Link an den Piloten schicken. Du findest ihn jederzeit wieder am Platzhalter in der Flottenliste (<Link2 size={11} />).</p>
+            <input className="rb-link-out" readOnly value={linkDlg.link} onFocus={(e) => e.target.select()} />
+          </>}
+        </div>
+        <div className="rb-modal-foot">
+          <button className="rb-ghost" onClick={() => setLinkDlg(null)}>{linkDlg.link ? "Fertig" : "Abbrechen"}</button>
+          {!linkDlg.link
+            ? <button className="rb-go" disabled={linkDlg.busy} onClick={createLink}><Link2 size={16} /> Link erzeugen</button>
+            : <button className="rb-go" onClick={async () => { if (!(await copyText(linkDlg.link))) prompt("Link kopieren:", linkDlg.link); }}><Copy size={16} /> Link kopieren</button>}
+        </div>
+      </Modal>
+    )}
 
     {confirmReset && (
       <Modal onClose={() => setConfirmReset(false)} title="Wirklich alles zurücksetzen?" accent={RED}>
@@ -3529,7 +3639,27 @@ function ChecklistModal({ ev, onClose }) {
   );
 }
 
-function WBEditor({ ac, readOnly, onCancel, onSave }) {
+/* Kopf der Prüfansicht eines Pilot-Links: wer, wann, Notiz, Rechnung. */
+function PilotReviewHead({ req, errors }) {
+  const d = req.data || {};
+  const c = wbCheck(d.wb || {}, 80);
+  const u = (d.wb && d.wb.unit) || "m";
+  const dec = u === "mm" ? 0 : u === "in" ? 1 : 3;
+  const when = (ts) => ts ? new Date(ts).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+  const cgTxt = (x) => x ? `${x.cg.toFixed(dec)} ${u}${x.ok === false ? " – außerhalb!" : ""}` : "–";
+  return (
+    <div className="rb-review-head">
+      <div><b>{req.status === "submitted" ? `Vom Piloten abgesendet am ${when(req.submittedTs)}` : "Noch nicht abgesendet"}</b>
+        {d.weighDate && <span> · Wägebericht vom {new Date(d.weighDate).toLocaleDateString("de-DE")}</span>}
+        {req.note && <span> · Deine Notiz: „{req.note}“</span>}</div>
+      {c && <div className="rb-hint" style={{ margin: 0 }}>Leer + Pilot + Kraftstoff {Math.round(c.emptyLoad.w)} kg, CG {cgTxt(c.emptyLoad)}{c.full ? ` · voll besetzt (je 80 kg) ${Math.round(c.full.w)} kg${c.full.overweight ? " (über MTOW)" : ""}, CG ${cgTxt(c.full)}` : ""}</div>}
+      <div className="rb-hint" style={{ margin: 0 }}>Umlaufzeit, Flugdauer und Farbe legst du hier fest. Korrekturen werden mit der Freigabe übernommen.</div>
+      {errors && errors.length > 0 && <div className="rb-empty2" style={{ color: RED, textAlign: "left" }}>{errors.map((e) => <div key={e}>{e}</div>)}</div>}
+    </div>
+  );
+}
+
+function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footLeft }) {
   const [d, setD] = useState(() => wbDraft(ac));
   const set = (k, v) => setD({ ...d, [k]: v });
   const setW = (k, v) => setD({ ...d, wb: { ...d.wb, [k]: v } });
@@ -3550,8 +3680,9 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
   const unit = d.wb.unit || "m";
 
   return (
-    <Modal onClose={onCancel} title={`W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
+    <Modal onClose={onCancel} title={title || `W&B · ${d.reg || "Flieger"}`} wide accent="#22D3EE">
       <div className="rb-form">
+        {top}
         <div className="rb-split">
           <div className="rb-field"><label>Kennzeichen</label><input value={d.reg || ""} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></div>
           <div className="rb-field"><label>Typ</label><input value={d.type || ""} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></div>
@@ -3618,9 +3749,10 @@ function WBEditor({ ac, readOnly, onCancel, onSave }) {
         {!ok && <p className="rb-hint" style={{ color: AMBER }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig.</p>}
       </div>
       <div className="rb-modal-foot">
-        {readOnly && <span className="rb-hint" style={{ marginRight: "auto", alignSelf: "center" }}>Nur Admins können W&B-Werte ändern.</span>}
+        {readOnly && !top && <span className="rb-hint" style={{ marginRight: "auto", alignSelf: "center" }}>Nur Admins können W&B-Werte ändern.</span>}
+        {footLeft && <span style={{ marginRight: "auto" }}>{footLeft}</span>}
         <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
-        {!readOnly && <button className="rb-go" disabled={!!timesErr} title={timesErr || ""} onClick={() => onSave(norm())}><Check size={16} /> Speichern</button>}
+        {!readOnly && <button className="rb-go" disabled={!!timesErr} title={timesErr || ""} onClick={() => onSave(norm())}><Check size={16} /> {saveLabel || "Speichern"}</button>}
       </div>
     </Modal>
   );
@@ -4132,6 +4264,10 @@ const CSS = `
 .rb-check-box{flex:0 0 auto;margin:0;}
 .rb-fleet-times{border:1px solid var(--line, rgba(255,255,255,.08));border-radius:10px;padding:10px 12px;margin:0 0 12px;}
 .rb-fleet-row{display:flex;align-items:center;gap:8px;}
+.rb-fleet-pending .rb-fleet-main{border-style:dashed;}
+.rb-fleet-pending .rb-fleet-main:disabled{cursor:default;opacity:.85;}
+.rb-review-head{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:13px;}
+.rb-link-out{width:100%;font-family:var(--font-mono);font-size:12.5px;padding:10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--txt);}
 .rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
 .rb-fleet-main:hover{border-color:var(--txt3);}
 .rb-fleet-reg{font-family:var(--font-head);font-weight:700;font-size:18px;letter-spacing:.04em;}
