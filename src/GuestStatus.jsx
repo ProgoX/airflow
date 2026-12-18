@@ -172,7 +172,7 @@ function Result({ d }) {
       <div className="g-card" style={{ borderColor: c }}>
         <span className="g-badge" style={{ background: c }}>Jetzt</span>
         <h2>Jetzt sind Sie dran</h2>
-        <p className="g-big" style={{ color: c }}>Bitte kommen Sie zum Rundflugstand.</p>
+        <p className="g-big" style={{ color: "var(--acc)" }}>Bitte kommen Sie zum Rundflugstand.</p>
         {flieger}
       </div>
     );
@@ -199,10 +199,10 @@ function Result({ d }) {
 }
 
 const CSS = `
-.g-root{--bg:#F2F5F8;--card:#FFFFFF;--line:#D6DEE6;--txt:#16242F;--txt2:#566879;
+.g-root{--bg:#F2F5F8;--card:#FFFFFF;--line:#D6DEE6;--txt:#16242F;--txt2:#566879;--acc:#0B7285;
   min-height:100vh;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
   padding:20px 16px 32px;box-sizing:border-box;max-width:520px;margin:0 auto;overflow-x:hidden;}
-@media (prefers-color-scheme: dark){.g-root{--bg:#0C1116;--card:#141C24;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;}}
+@media (prefers-color-scheme: dark){.g-root{--bg:#0C1116;--card:#141C24;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--acc:#22D3EE;}}
 html,body{margin:0;background:#F2F5F8;}
 @media (prefers-color-scheme: dark){html,body{background:#0C1116;}}
 .g-root *{box-sizing:border-box;}
@@ -216,7 +216,8 @@ html,body{margin:0;background:#F2F5F8;}
 .g-big{font-size:26px !important;font-weight:800;}
 .g-label{font-size:14px;font-weight:600;color:var(--txt2);margin-top:6px;}
 .g-input{width:100%;font-size:24px;padding:14px 14px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--txt);letter-spacing:.04em;}
-.g-input:focus{outline:none;border-color:#22D3EE;}
+.g-input:focus{outline:none;border-color:var(--acc);}
+.g-root :is(button,a):focus-visible{outline:3px solid var(--acc);outline-offset:2px;}
 .g-btn{appearance:none;border:0;border-radius:12px;padding:14px 16px;font-size:17px;font-weight:700;background:#22D3EE;color:#04212a;cursor:pointer;}
 .g-btn:disabled{opacity:.5;cursor:default;}
 .g-btn-2{background:transparent;color:var(--txt);border:1.5px solid var(--line);font-size:14px;padding:10px 12px;}
@@ -231,7 +232,7 @@ html,body{margin:0;background:#F2F5F8;}
 .g-link:active,.g-link:hover{border-color:#22D3EE;}
 .g-link-title{font-size:16px;font-weight:700;}
 .g-link-text{font-size:14px;line-height:1.4;color:var(--txt2);}
-.g-link-host{font-size:12px;color:#0E9FB8;font-weight:600;}
+.g-link-host{font-size:12px;color:var(--acc);font-weight:600;}
 @media (prefers-color-scheme: dark){.g-link-host{color:#22D3EE;}}
 .g-privacy{text-align:center;margin:24px 0 0;font-size:13px;}
 .g-privacy a{color:var(--txt2);}
