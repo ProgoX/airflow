@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
+import React, { useId, useState, useEffect, useRef, useCallback, useContext, createContext } from "react";
 import { Plane, Plus, Settings, X, Clock, Users, Trash2, ArrowRight, Power, AlertTriangle,
   RotateCcw, ChevronRight, ChevronLeft, ChevronUp, ChevronDown, GripVertical, Check, Scale, Gauge, Wifi, WifiOff, UserPlus, ArrowLeftRight,
-  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, Sun, Moon, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Link2, Hourglass, Plane as PlaneIcon } from "lucide-react";
+  Star, Shield, Eye, ShoppingCart, LogOut, Key, UserCog, LayoutGrid, ClipboardList, Download, Upload, FileText, Printer, MessageSquare, HardHat, Armchair, Smartphone, Telescope, Info, ShieldCheck, Send, Megaphone, MessageCircle, QrCode, ListChecks, Circle, Copy, Search, Undo2, Link2, Hourglass, Plane as PlaneIcon } from "lucide-react";
 import { uid, seat, applyAction, applyConfig, isConfigAction, DEFAULT_CONFIG, APP_TITLE, backlogWarnOf, pickEditableAircraft, num, fixedLoad, seatingFor, activeBlock, isBlockedNow, duplicateAircraft, canUnland, UNDO_LAND_MS, takeoffBlockedUntil, fixedBlockRanges, canBriefNext, earlyBriefMinOf, earlyBriefFromMs, smsConfig, usedTickets, normTicket, can as canDo, CAPABILITIES, RIGHT_ROLES, DEFAULT_RIGHTS, rightsConfig, redactFleetForViewer, configValueOk, CONFIG_TEXT_MAX, PRIVACY_CONTROLLER_MAX, cycleMinOf, flightMinOf, timesError, DEFAULT_FLIGHT_MIN, wbComplete } from "./boardLogic.js";
 import { evaluateChecklist } from "./checklist.js";
 import { hmToMs, blockRanges, slotTimes } from "./slots.js";
@@ -10,6 +10,7 @@ import { toCsv } from "./csv.js";
 import { DEFAULT_GUEST_LINKS, GUEST_LINKS_MAX, GUEST_LINK_TITLE_MAX, GUEST_LINK_TEXT_MAX, GUEST_LINK_URL_MAX, guestLinkUrlOk, guestLinksOf } from "./guestLinks.js";
 import LOGO_URL from "./assets/wir-fliegen-freiburg.svg";
 import { MESSAGE_ROLES, MSG_TEXT_MAX } from "./messageLogic.js";
+import { SKINS, SKIN_CSS, skinClass, resolveSkin } from "./skins.js";
 import { PASSWORD_RULES, PASSWORD_HINT, passwordError, SAME_PASSWORD_ERROR } from "./passwordPolicy.js";
 import { printModeOf, effectivePrintMode, CLAIM_TIMEOUT_MS } from "./printJobs.js";
 import { WA_START_TEXT } from "./waLogic.js";
@@ -34,12 +35,21 @@ const STATUS = {
   briefing: { label: "BRIEFING",       color: "#22D3EE", soft: "rgba(34,211,238,.13)" },
   boarded:  { label: "GEBOARDED",      color: "#60A5FA", soft: "rgba(96,165,250,.13)" },
   luft:     { label: "IN DER LUFT",    color: "#8B7CF6", soft: "rgba(139,124,246,.13)" },
-  aus:      { label: "AUSSER BETRIEB", color: "#64748B", soft: "rgba(100,116,139,.13)" },
+  aus:      { label: "AUSSER BETRIEB", color: "#8494A9", soft: "rgba(100,116,139,.13)" },
   // Nur Anzeige: freier Flieger in laufender Sperrzeit – inaktiv bis zum Sperr-Ende.
   gesperrt: { label: "GESPERRT",       color: "#F0506E", soft: "rgba(240,80,110,.10)" },
 };
 const AMBER = "#F5B544";
 const RED = "#F0506E";
+/* Die Signalfarben oben sind für Flächen und Rahmen gedacht. Als Textfarbe sind
+   sie auf hellem Grund unlesbar (Amber auf Weiß 1,8:1). Für Text liefert ink()
+   daher den passenden Ton je Design (--ink-* im CSS, überall mind. 4,5:1). */
+const INK = {
+  "#2DD46A": "green", "#34D399": "green", "#22D3EE": "cyan", "#60A5FA": "blue",
+  "#8B7CF6": "violet", "#A78BFA": "violet", "#F5B544": "amber", "#F0506E": "red",
+  "#64748B": "slate", "#8494A9": "slate",
+};
+const ink = (c) => (INK[c] ? `var(--ink-${INK[c]})` : c);
 const OVERDUE_BUFFER_MIN = 5;
 const overdueMin = (ac) => {
   if (ac.status !== "luft" || !ac.active || !ac.active.takeoffTs) return null;
@@ -375,6 +385,27 @@ function LiveClock() {
   return <span className="rb-clock">{time}<em className="rb-clock-lt">local</em></span>;
 }
 
+/* Design dieses Geräts. Gespeichert wird nur eine bewusste Auswahl – der alte
+   Merker rb_theme enthielt immer auch die Vorgabe und zählt deshalb nicht mehr. */
+const SKIN_KEY = "rb_skin";
+function useSkin() {
+  const [choice, set] = useState(() => { try { return localStorage.getItem(SKIN_KEY) || "auto"; } catch (_) { return "auto"; } });
+  const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const on = () => setDark(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const setChoice = (c) => { set(c); try { localStorage.setItem(SKIN_KEY, c); } catch (_) {} };
+  return { skin: resolveSkin(choice, dark), choice, setChoice };
+}
+/* Seiten vor dem Board (Anmelden, Laden, Fehler) im selben Design. */
+function SkinPage({ className, children }) {
+  const { skin } = useSkin();
+  return <div className={`${skinClass(skin)} ${className}`}><style>{CSS + SKIN_CSS}</style>{children}</div>;
+}
+
 /* ================================================================== */
 /*  Login-Seite                                                       */
 /* ================================================================== */
@@ -415,8 +446,7 @@ function LoginPage({ onLogin }) {
   };
 
   return (
-    <div className="rb-root rb-login-bg">
-      <style>{CSS}</style>
+    <SkinPage className="rb-login-bg">
       <div className="rb-login-card">
         <div className="rb-login-brand">
           <div className="rb-brand-mark" style={{ width: 56, height: 56, borderRadius: 15, fontSize: 28 }}>
@@ -429,29 +459,29 @@ function LoginPage({ onLogin }) {
           <a className="rb-disclaimer-link" href="/datenschutz" target="_blank" rel="noopener noreferrer"><ShieldCheck size={12} /> Datenschutz</a>
         </div>
         <form className="rb-login-form" onSubmit={submit}>
-          <div className="rb-field">
+          <Field>
             <label>Benutzername</label>
             <input autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Benutzername" autoComplete="username" />
-          </div>
-          <div className="rb-field">
+          </Field>
+          <Field>
             <label>Passwort</label>
             <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setNeed2fa(false); }} placeholder="Passwort" autoComplete="current-password" />
-          </div>
+          </Field>
           {need2fa && (
-            <div className="rb-field">
+            <Field>
               <label>Code aus der Authenticator-App</label>
               <input autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code}
                 onChange={(e) => setCode(e.target.value.replace(/[^0-9 ]/g, ""))} placeholder="6-stelliger Code" />
-            </div>
+            </Field>
           )}
-          {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
+          {error && <div className="rb-login-error" role="alert"><AlertTriangle size={14} /> {error}</div>}
           <button className="rb-go" style={{ width: "100%", justifyContent: "center", marginTop: 4 }} disabled={loading || !username || !password || (need2fa && code.replace(/\s/g, "").length !== 6)}>
             {loading ? "Anmelden …" : "Anmelden"}
           </button>
         </form>
       </div>
       {showDisclaimer && <DisclaimerModal onClose={() => setShowDisclaimer(false)} />}
-    </div>
+    </SkinPage>
   );
 }
 
@@ -525,16 +555,16 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
             return (
               <div key={u.id} className="rb-bl-row" style={u.id === currentUserId ? { borderColor: "#22D3EE55" } : undefined}>
                 <div className="rb-bl-info">
-                  <span className="rb-grp-name">{u.username} {u.id === currentUserId && <em style={{ color: "#22D3EE", fontStyle: "normal", fontSize: 11 }}>· du</em>}</span>
+                  <span className="rb-grp-name">{u.username} {u.id === currentUserId && <em style={{ color: ink("#22D3EE"), fontStyle: "normal", fontSize: 11 }}>· du</em>}</span>
                   <span className="rb-grp-meta" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span className="rb-role-pill" style={{ background: meta.color + "22", color: meta.color, border: `1px solid ${meta.color}55` }}>{meta.label}</span>
-                    {u.totp && <span className="rb-role-pill" title="Zwei-Faktor-Anmeldung eingeschaltet" style={{ color: "#2DD46A", border: "1px solid #2DD46A55" }}><ShieldCheck size={11} /> 2FA</span>}
+                    <span className="rb-role-pill" style={{ background: meta.color + "22", color: ink(meta.color), border: `1px solid ${meta.color}55` }}>{meta.label}</span>
+                    {u.totp && <span className="rb-role-pill" title="Zwei-Faktor-Anmeldung eingeschaltet" style={{ color: ink("#2DD46A"), border: "1px solid #2DD46A55" }}><ShieldCheck size={11} /> 2FA</span>}
                     <span style={{ color: "var(--txt3)" }}>Erstellt: {new Date(u.createdAt).toLocaleDateString("de-DE")}</span>
                   </span>
                 </div>
                 <div className="rb-bl-act">
                   {/* Rolle ändern */}
-                  <select className="rb-role-select" value={u.role}
+                  <select className="rb-role-select" aria-label={`Rolle von ${u.username}`} value={u.role}
                     onChange={(e) => changeRole(u.id, e.target.value)}
                     disabled={u.id === currentUserId}>
                     {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
@@ -552,21 +582,21 @@ function UserManagementModal({ currentUserId, cfg, onSetRights, onClose, onChang
         <div className="rb-block" style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
           <h4>Neuen Benutzer anlegen</h4>
           <div className="rb-split" style={{ marginBottom: 10 }}>
-            <div className="rb-field"><label>Benutzername</label>
+            <Field><label>Benutzername</label>
               <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="z. B. max.mueller" />
-            </div>
-            <div className="rb-field"><label>Passwort</label>
+            </Field>
+            <Field><label>Passwort</label>
               <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="Startpasswort" title={PASSWORD_HINT} />
               {form.password && <PasswordRules pw={form.password} />}
-            </div>
+            </Field>
           </div>
-          <div className="rb-field" style={{ maxWidth: 220 }}><label>Rolle</label>
+          <Field style={{ maxWidth: 220 }}><label>Rolle</label>
             <div className="rb-seg">
               {ROLES.map((r) => (
                 <button key={r} className={form.role === r ? "on" : ""} onClick={() => setForm({ ...form, role: r })}>{roleLabel(r)}</button>
               ))}
             </div>
-          </div>
+          </Field>
           {error && <div className="rb-login-error" style={{ marginTop: 8 }}><AlertTriangle size={14} /> {error}</div>}
         </div>
       </div>
@@ -607,8 +637,8 @@ function RightsEditor({ cfg, onSetRights }) {
           <thead>
             <tr>
               <th>Recht</th>
-              <th style={{ color: ROLE_META.admin.color }} title="Admin darf immer alles">{ROLE_META.admin.label}</th>
-              {RIGHT_ROLES.map((r) => { const m = ROLE_META[r] || ROLE_META.viewer; return <th key={r} style={{ color: m.color }}>{m.label}</th>; })}
+              <th style={{ color: ink(ROLE_META.admin.color) }} title="Admin darf immer alles">{ROLE_META.admin.label}</th>
+              {RIGHT_ROLES.map((r) => { const m = ROLE_META[r] || ROLE_META.viewer; return <th key={r} style={{ color: ink(m.color) }}>{m.label}</th>; })}
             </tr>
           </thead>
           <tbody>
@@ -692,7 +722,7 @@ function TwoFactorModal({ onClose }) {
         )}
         {enabled === true && (
           <>
-            <div className="rb-empty2" style={{ color: "#2DD46A" }}><ShieldCheck size={14} /> Zwei-Faktor ist eingeschaltet.</div>
+            <div className="rb-empty2" style={{ color: ink("#2DD46A") }}><ShieldCheck size={14} /> Zwei-Faktor ist eingeschaltet.</div>
             <p className="rb-hint" style={{ margin: 0 }}>Ausschalten nur mit deinem Passwort und einem aktuellen Code. Handy verloren? Der Admin kann den zweiten Faktor in der Benutzerverwaltung abschalten.</p>
             <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passwort zur Bestätigung" />
             <input inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code}
@@ -700,7 +730,7 @@ function TwoFactorModal({ onClose }) {
             <button className="rb-ghost" disabled={busy || !pw || code.replace(/\s/g, "").length !== 6} onClick={disable}>Zwei-Faktor ausschalten</button>
           </>
         )}
-        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: "#2DD46A" } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
+        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: ink("#2DD46A") } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
       </div>
       <div className="rb-modal-foot"><button className="rb-secondary" onClick={onClose}>Schließen</button></div>
     </Modal>
@@ -744,7 +774,7 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
       {forced && !done && <div className="rb-empty2" style={{ marginBottom: 4 }}><AlertTriangle size={14} /> Bitte vergib zuerst ein eigenes Passwort, um fortzufahren.</div>}
       {done ? (
         <div style={{ textAlign: "center", padding: "20px 0" }}>
-          <Check size={32} style={{ color: STATUS.frei.color }} />
+          <Check size={32} style={{ color: ink(STATUS.frei.color) }} />
           <p style={{ marginTop: 12, color: "var(--txt2)" }}>Passwort erfolgreich geändert.</p>
           <button className="rb-go" style={{ marginTop: 16 }} onClick={() => (forced && onDone ? onDone() : onClose())}>Fertig</button>
         </div>
@@ -752,18 +782,18 @@ function ChangePasswordModal({ userId, username, onClose, forced, onDone, self: 
         <>
           <div className="rb-form">
             {selfChange && (
-              <div className="rb-field"><label>Aktuelles Passwort</label>
+              <Field><label>Aktuelles Passwort</label>
                 <input type="password" autoComplete="current-password" autoFocus value={cur} onChange={(e) => setCur(e.target.value)} placeholder="bisheriges Passwort" />
-              </div>
+              </Field>
             )}
-            <div className="rb-field"><label>Neues Passwort</label>
+            <Field><label>Neues Passwort</label>
               <input type="password" autoComplete="new-password" autoFocus={!selfChange} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="neues Passwort" />
               <PasswordRules pw={pw} />
-              {selfChange && pw && pw === cur && <div className="rb-hint" style={{ color: RED }}><X size={12} /> {SAME_PASSWORD_ERROR}</div>}
-            </div>
-            <div className="rb-field"><label>Wiederholen</label>
+              {selfChange && pw && pw === cur && <div className="rb-hint" style={{ color: ink(RED) }}><X size={12} /> {SAME_PASSWORD_ERROR}</div>}
+            </Field>
+            <Field><label>Wiederholen</label>
               <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Passwort wiederholen" />
-            </div>
+            </Field>
             {error && <div className="rb-login-error"><AlertTriangle size={14} /> {error}</div>}
           </div>
           <div className="rb-modal-foot">
@@ -783,11 +813,10 @@ function Board() {
   const [fleet, setFleet] = useState(null);
   const [cfg, setCfg] = useState(DEFAULT_CONFIG);
   const [view, setView] = useState("board"); // "board" | "bookings"
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem("rb_theme") || "dark"; } catch (_) { return "dark"; } });
+  const { skin, choice: skinChoice, setChoice: setSkin } = useSkin();
   const [presence, setPresence] = useState([]);
   const [crewOnline, setCrewOnline] = useState([]);   // verbundene Groundcrew (nur Dispatch/Admin)
   const [showCrew, setShowCrew] = useState(false);
-  useEffect(() => { try { localStorage.setItem("rb_theme", theme); } catch (_) {} }, [theme]);
   const [connected, setConnected] = useState(false);
   const [rejected, setRejected] = useState(null);
   // Admin-Vorschau: das Board so zeigen, wie eine andere Rolle es sieht.
@@ -1085,7 +1114,7 @@ function Board() {
   // ---- Auth: Login + Checking screens ----
   if (authStatus === "checking") {
     return (
-      <div className="rb-root rb-loading"><style>{CSS}</style><Plane size={40} strokeWidth={1.5} /><span>Lade …</span></div>
+      <SkinPage className="rb-loading"><Plane size={40} strokeWidth={1.5} /><span>Lade …</span></SkinPage>
     );
   }
   if (authStatus === "login") {
@@ -1100,15 +1129,15 @@ function Board() {
   }
   if (mustChange) {
     return (
-      <div className="rb-root rb-login-bg"><style>{CSS}</style>
+      <SkinPage className="rb-login-bg">
         <ChangePasswordModal userId={userId} username={username} self forced onClose={() => {}} onDone={() => setMustChange(false)} />
-      </div>
+      </SkinPage>
     );
   }
   // waiting for WS to confirm
   if (!fleet) return (
-    <div className="rb-root rb-loading"><style>{CSS}</style><Plane size={40} strokeWidth={1.5} />
-      <span>{connected ? "Stand wird geladen …" : "Verbinde mit Server …"}</span></div>
+    <SkinPage className="rb-loading"><Plane size={40} strokeWidth={1.5} />
+      <span>{connected ? "Stand wird geladen …" : "Verbinde mit Server …"}</span></SkinPage>
   );
 
   const count = (s) => fleet.filter((a) => a.status === s && !(s === "frei" && isBlockedNow(a, Date.now()))).length;
@@ -1127,14 +1156,28 @@ function Board() {
   const smsCtx = { log: preview === "viewer" ? {} : smsLog, wa: preview === "viewer" ? {} : waLinks, cfg: smsCfg, status: smsStatus, canSend: perm.smsSend, open: (acId, groupId) => setSmsFor({ acId, groupId }) };
   const smsTarget = smsFor ? (() => { const a0 = fleet.find((x) => x.id === smsFor.acId); const g0 = a0 && (a0.active && a0.active.id === smsFor.groupId ? a0.active : (a0.backlog || []).find((x) => x.id === smsFor.groupId)); return g0 ? { ac: a0, g: g0 } : null; })() : null;
 
+  // Seltener gebraucht: auf breiten Schirmen Symbole in der Kopfzeile, am Handy im Konto-Menü.
+  const rareActions = [
+    perm.message && { Icon: Megaphone, label: "Nachricht an Helfer", run: () => setShowMessages(true) },
+    canSettings && { Icon: Settings, label: "Flotte & W&B", run: () => setShowFleet(true) },
+    uiRole === "admin" && { Icon: UserCog, label: "Benutzerverwaltung", run: () => setShowUsers(true) },
+    perm.print && { Icon: Printer, label: isStation ? "Druckstation aktiv – Druckeinstellung ändern" : "Wo druckt dieses Gerät?", on: isStation, run: () => setShowPrintSetup(true) },
+  ].filter(Boolean);
+  const checkAction = isRealAdmin && !preview && checkEval
+    ? { Icon: ListChecks, label: checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`, run: () => setShowChecklist(true) } : null;
+  const viewAsSelect = (
+    <select className="rb-viewas" aria-label="Ansicht" value={viewAs || ""} onChange={(e) => { setViewAs(e.target.value || null); setDetailId(null); setBooking(false); setRejected(null); }}
+      title="Board aus der Sicht einer Rolle ansehen (nur Vorschau)">
+      <option value="">Ansicht: Admin</option>
+      {RIGHT_ROLES.map((r) => <option key={r} value={r}>Ansicht als {ROLE_META[r].label}</option>)}
+    </select>
+  );
+
   return (
     <SmsContext.Provider value={smsCtx}>
-    <div className={"rb-root" + (theme === "light" ? " rb-light" : "")}>
-      <style>{CSS}</style>
+    <div className={skinClass(skin)}>
+      <style>{CSS + SKIN_CSS}</style>
       <div className="rb-watermark" aria-hidden="true" style={{ backgroundImage: `url(${LOGO_URL})` }} />
-      <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
-      <div className="rb-version rb-version-fixed">Version {APP_VERSION}</div>
-      <button type="button" className="rb-disclaimer-btn" onClick={() => setShowDisclaimer(true)} title="Hinweise & Haftung"><Info size={12} /> Hinweise &amp; Haftung</button>
 
       <header className="rb-header">
         <div className="rb-brand">
@@ -1149,12 +1192,12 @@ function Board() {
           <Stat color={STATUS.briefing.color} value={count("briefing")} label="Briefing" />
           <Stat color={STATUS.boarded.color} value={count("boarded")} label="Geboarded" />
           <Stat color={STATUS.luft.color} value={count("luft")} label="in der Luft" />
-          <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} Gäste`} label="Backlog" />
+          <Stat color={AMBER} value={`${blGroups}`} sub={`${blGuests} ${blGuests === 1 ? "Gast" : "Gäste"}`} label="Backlog" />
           <div className="rb-counter" title="Geflogene Flüge / transportierte Gäste insgesamt">
             <PlaneIcon size={14} />
             <span><b>{totFlights}</b> Flüge</span>
             <span className="rb-counter-sep">·</span>
-            <span><b>{totGuests}</b> Gäste</span>
+            <span><b>{totGuests}</b> {totGuests === 1 ? "Gast" : "Gäste"}</span>
           </div>
           {slotSizes.length > 0 && (
             <div className="rb-slotfree" title="Wann der nächste Platz für eine Gruppe dieser Größe verfügbar wäre – als eigener Slot oder durch Dazubuchen zu einer wartenden Gruppe. Maßstab sind die Sitzplätze; ob die Beladung passt, entscheidet die W&B-Prüfung beim Buchen.">
@@ -1174,38 +1217,29 @@ function Board() {
         </div>
         <div className="rb-actions">
           <div className="rb-viewtoggle">
-            <button className={view === "board" ? "on" : ""} onClick={() => setView("board")} title="Board"><LayoutGrid size={15} /> Board</button>
-            <button className={view === "bookings" ? "on" : ""} onClick={() => setView("bookings")} title="Buchungen"><ClipboardList size={15} /> Buchungen</button>
+            <button className={view === "board" ? "on" : ""} aria-pressed={view === "board"} onClick={() => setView("board")} title="Board"><LayoutGrid size={15} /> Board</button>
+            <button className={view === "bookings" ? "on" : ""} aria-pressed={view === "bookings"} onClick={() => setView("bookings")} title="Buchungen"><ClipboardList size={15} /> Buchungen</button>
           </div>
           <LiveClock />
-          <span className="rb-conn-wrap">
-            <span className="rb-conn" title={connected ? (uiRole === "admin" ? "Verbunden – Liste der angemeldeten Nutzer (hover)" : "Mit Server verbunden") : "Keine Verbindung zum Server"} style={{ color: connected ? STATUS.frei.color : RED, borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
-              {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className="rb-conn-lbl">{connected ? "verbunden" : "offline"}</span>
+          <span className="rb-conn-wrap" tabIndex={uiRole === "admin" ? 0 : undefined}>
+            <span className="rb-conn" aria-label={connected ? "Verbunden" : "Offline"} role="img" title={connected ? (uiRole === "admin" ? "Verbunden – Liste der angemeldeten Nutzer (hover)" : "Mit Server verbunden") : "Keine Verbindung zum Server"} style={{ color: ink(connected ? STATUS.frei.color : RED), borderColor: (connected ? STATUS.frei.color : RED) + "55" }}>
+              {connected ? <Wifi size={15} /> : <WifiOff size={15} />}<span className={"rb-conn-lbl" + (connected ? " ok" : "")}>{connected ? "verbunden" : "offline"}</span>
             </span>
             {uiRole === "admin" && (
               <div className="rb-presence-pop">
                 <div className="rb-presence-h">Verbunden ({presence.length})</div>
                 {presence.length === 0 && <div className="rb-presence-row" style={{ color: "var(--txt2)" }}>–</div>}
                 {presence.map((u, i) => { const m = ROLE_META[u.role] || ROLE_META.viewer; const Icon = m.Icon; return (
-                  <div key={i} className="rb-presence-row"><Icon size={12} style={{ color: m.color }} /> <b>{u.username}</b> <span style={{ color: "var(--txt2)" }}>· {m.label}</span></div>
+                  <div key={i} className="rb-presence-row"><Icon size={12} style={{ color: ink(m.color) }} /> <b>{u.username}</b> <span style={{ color: "var(--txt2)" }}>· {m.label}</span></div>
                 ); })}
               </div>
             )}
           </span>
-          {isRealAdmin && (
-            <select className="rb-viewas" value={viewAs || ""} onChange={(e) => { setViewAs(e.target.value || null); setDetailId(null); setBooking(false); setRejected(null); }}
-              title="Board aus der Sicht einer Rolle ansehen (nur Vorschau)">
-              <option value="">Ansicht: Admin</option>
-              {RIGHT_ROLES.map((r) => <option key={r} value={r}>Ansicht als {ROLE_META[r].label}</option>)}
-            </select>
-          )}
-          <span className="rb-role-chip" style={{ color: roleMeta.color, borderColor: roleMeta.color + "55" }}>
-            <roleMeta.Icon size={13} />{username}{preview && <em className="rb-role-chip-as"> · als {roleMeta.label}</em>}
-          </span>
-          {isRealAdmin && !preview && checkEval && (
-            <button className={"rb-check-badge" + (checkEval.complete ? " ok" : "")} onClick={() => setShowChecklist(true)}
+          {isRealAdmin && viewAsSelect}
+          {checkAction && (
+            <button className={"rb-check-badge" + (checkEval.complete ? " ok" : "")} onClick={checkAction.run}
               title={checkEval.complete ? "Checkliste für heute erledigt" : "Checkliste für den Veranstaltungstag – noch nicht fertig"}>
-              <ListChecks size={15} /> {checkEval.complete ? "Checkliste fertig" : `Checkliste ${checkEval.done}/${checkEval.total}`}
+              <ListChecks size={15} /> {checkAction.label}
             </button>
           )}
           {(uiRole === "admin" || uiRole === "dispatch") && (() => {
@@ -1222,25 +1256,13 @@ function Board() {
           {perm.guestlist && uiRole !== "viewer" && (
             <button className="rb-icon-btn" title="Gästeliste & Ticketsuche" aria-label="Gästeliste & Ticketsuche" onClick={() => setShowGuests(true)}><Search size={19} /></button>
           )}
-          {perm.message && (
-            <button className="rb-icon-btn" title="Nachricht an Helfer" onClick={() => setShowMessages(true)}><Megaphone size={19} /></button>
-          )}
-          {canSettings && (
-            <button className="rb-icon-btn" title="Flotte & W&B" onClick={() => setShowFleet(true)}><Settings size={20} /></button>
-          )}
-          {uiRole === "admin" && (
-            <button className="rb-icon-btn" title="Benutzerverwaltung" onClick={() => setShowUsers(true)}><UserCog size={20} /></button>
-          )}
-          {perm.print && (
-            <button className={"rb-icon-btn" + (isStation ? " rb-station-on" : "")} title={isStation ? "Druckstation aktiv – Druckeinstellung ändern" : "Wo druckt dieses Gerät?"}
-              onClick={() => setShowPrintSetup(true)}>
-              <Printer size={18} />
-            </button>
-          )}
-          <button className="rb-icon-btn" title="Passwort ändern" onClick={() => setChangePwFor({ userId, username })}><Key size={18} /></button>
-          <button className="rb-icon-btn" title="Zwei-Faktor-Anmeldung" onClick={() => setShow2fa(true)}><ShieldCheck size={18} /></button>
-          <button className="rb-icon-btn" title={theme === "light" ? "Dunkles Design" : "Helles Design"} onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button>
-          <button className="rb-icon-btn" title="Abmelden" onClick={logout}><LogOut size={18} /></button>
+          {rareActions.map(({ Icon, label, on, run }) => (
+            <button key={label} className={"rb-icon-btn rb-rare" + (on ? " rb-station-on" : "")} title={label} aria-label={label} onClick={run}><Icon size={19} /></button>
+          ))}
+          <AccountMenu username={username} roleMeta={roleMeta} preview={!!preview} skin={skinChoice}
+            actions={checkAction ? [checkAction, ...rareActions] : rareActions} viewAs={isRealAdmin ? viewAsSelect : null}
+            onPassword={() => setChangePwFor({ userId, username })} on2fa={() => setShow2fa(true)}
+            onSkin={setSkin} onLogout={logout} />
         </div>
       </header>
 
@@ -1253,14 +1275,14 @@ function Board() {
       {rejected && (
         <div className="rb-rejected" role="status">
           <AlertTriangle size={15} /> {rejected}
-          <button className="rb-rejected-x" onClick={() => setRejected(null)} title="Ausblenden"><X size={14} /></button>
+          <button className="rb-rejected-x" aria-label="Meldung ausblenden" onClick={() => setRejected(null)} title="Ausblenden"><X size={14} /></button>
         </div>
       )}
       {printNote && (
         <div className={printNote.warn ? "rb-rejected" : "rb-print-note"} role="status">
           <Printer size={15} /> {printNote.text}
           {printNote.local && <button className="rb-mini" onClick={printNote.local}>Hier drucken</button>}
-          <button className="rb-rejected-x" onClick={() => setPrintNote(null)} title="Ausblenden"><X size={14} /></button>
+          <button className="rb-rejected-x" aria-label="Meldung ausblenden" onClick={() => setPrintNote(null)} title="Ausblenden"><X size={14} /></button>
         </div>
       )}
       {stationPrint && <PrintStationPanel jobs={printJobs} onReprint={reprint} onStop={() => { if (confirm("Druckstation auf diesem Gerät beenden?")) setStation(false); }} />}
@@ -1295,6 +1317,12 @@ function Board() {
       ) : (
         <BookingsView fleet={fleetView} backlogWarn={backlogWarnOf(cfg)} canReorder={perm.move} onReorder={reorderBacklog} onOpen={(id) => setDetailId(id)} />
       )}
+
+      <footer className="rb-foot">
+        <button type="button" className="rb-disclaimer-btn" onClick={() => setShowDisclaimer(true)} title="Hinweise & Haftung"><Info size={12} /> Hinweise &amp; Haftung</button>
+        <div className="rb-version rb-version-fixed">Version {APP_VERSION}</div>
+        <div className="rb-copyright" aria-hidden="true">{COPYRIGHT}</div>
+      </footer>
 
       {booking && (
         <BookingModal fleet={fleet} backlogWarn={backlogWarnOf(cfg)} canStartNow={perm.book && perm.briefing} onClose={() => setBooking(false)}
@@ -1398,7 +1426,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
     : ac.status === "boarded" ? perm.fly : perm.aus);
 
   return (
-    <div className="rb-strip" style={{ background: s.soft, borderColor: s.color + "55" }}>
+    <div className="rb-strip" style={{ "--st": s.color, background: s.soft, borderColor: s.color + "55" }}>
       <div className="rb-bay" style={{ background: s.color }} />
       <button className="rb-strip-body" onClick={onOpen}>
         <div className="rb-strip-top">
@@ -1418,7 +1446,7 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
               </div>
               {ac.status === "luft" ? (
                 (() => { const od = overdueMin(ac); return (
-                  <div className="rb-air" style={od ? { color: RED, fontWeight: 700 } : undefined}>
+                  <div className="rb-air" style={od ? { color: ink(RED), fontWeight: 700 } : undefined}>
                     <Clock size={14} /> {a.takeoffTs ? elapsed(a.takeoffTs) : "0:00"} unterwegs{od ? <span className="rb-overdue-badge"><AlertTriangle size={11} /> überfällig +{od}′</span> : null}
                   </div>
                 ); })()
@@ -1427,10 +1455,10 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
           ) : (
             <>
               {(() => { const ab = blocked && activeBlock(ac, Date.now()); return ab ? (
-                <div className="rb-empty rb-block-now" style={{ color: RED }}><Power size={13} /> Gesperrt{ab.reason ? ` · ${ab.reason}` : ""}</div>
+                <div className="rb-empty rb-block-now" style={{ color: ink(RED) }}><Power size={13} /> Gesperrt{ab.reason ? ` · ${ab.reason}` : ""}</div>
               ) : <div className="rb-empty">Kein aktiver Flug</div>; })()}
               {showFreeSeats && (
-                <span className="rb-free-seats" style={{ color: AMBER, borderColor: AMBER + "55" }}>
+                <span className="rb-free-seats" style={{ color: ink(AMBER), borderColor: AMBER + "55" }}>
                   <Plus size={10} /> {blFreeSeats} {blFreeSeats === 1 ? "Platz frei" : "Plätze frei"}
                 </span>
               )}
@@ -1439,37 +1467,37 @@ function Strip({ ac, role, perm, onOpen, onPrimary, backlogWarn, leadMin }) {
         </div>
         <div className="rb-strip-foot">
           {ac.next && (
-            <span className="rb-blocktag" style={{ color: STATUS.briefing.color, borderColor: STATUS.briefing.color + "88" }} title="Nächste Gruppe ist schon gebrieft – sie ist nach der Landung dran.">
+            <span className="rb-blocktag" style={{ color: ink(STATUS.briefing.color), borderColor: STATUS.briefing.color + "88" }} title="Nächste Gruppe ist schon gebrieft – sie ist nach der Landung dran.">
               <Users size={10} /> Nächste im Briefing: {ac.next.label || ac.next.name || (ac.next.passengers && ac.next.passengers[0] && ac.next.passengers[0].name) || "Gruppe"}
             </span>
           )}
           {!ac.next && ac.status === "luft" && (ac.backlog || []).length > 0 && (() => { const from = earlyBriefFromMs(ac, leadMin); return from ? (
-            <span className="rb-blocktag" style={{ color: briefNext ? STATUS.frei.color : "var(--txt2)", borderColor: (briefNext ? STATUS.frei.color : "#8899aa") + "66" }} title="Nächste Gruppe kann schon vor der Landung gebrieft werden.">
+            <span className="rb-blocktag" style={{ color: ink(briefNext ? STATUS.frei.color : "var(--txt2)"), borderColor: (briefNext ? STATUS.frei.color : "#8899aa") + "66" }} title="Nächste Gruppe kann schon vor der Landung gebrieft werden.">
               <Users size={10} /> {briefNext ? "Nächste Gruppe jetzt briefen" : `Nächste briefen ab ${fmtHM(from)}`}
             </span>
           ) : null; })()}
           {ac.status !== "aus" && (() => {
             const now = Date.now();
             const ab = activeBlock(ac, now);
-            if (ab) return <span className="rb-slot" style={{ color: RED, borderColor: RED + "66" }}><Power size={11} /> gesperrt bis {fmtHM(ab.e)}</span>;
+            if (ab) return <span className="rb-slot" style={{ color: ink(RED), borderColor: RED + "66" }}><Power size={11} /> gesperrt bis {fmtHM(ab.e)}</span>;
             const slot = nextSlotMs(ac, now);
             const min = Math.round((slot - now) / 60000);
             const free = ac.status === "frei" && !ac.backlog.length;
             const col = free ? STATUS.frei.color : AMBER;
             return (
-              <span className="rb-slot" style={{ color: col, borderColor: col + "55" }}>
+              <span className="rb-slot" style={{ color: ink(col), borderColor: col + "55" }}>
                 <Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(slot)}`}{!free && min > 0 && <em> ·{min}′</em>}
               </span>
             );
           })()}
-          {(() => { const h = takeoffHold(ac, Date.now()); return h ? <span className="rb-blocktag" style={{ color: RED, borderColor: RED + "88" }} title="Der Flug würde in eine Sperre laufen – Gäste können gebrieft werden, eingestiegen und gestartet wird erst danach."><AlertTriangle size={10} /> {ac.status === "briefing" ? "Boarding" : "Start"} erst ab {fmtHM(h.until)}</span> : null; })()}
+          {(() => { const h = takeoffHold(ac, Date.now()); return h ? <span className="rb-blocktag" style={{ color: ink(RED), borderColor: RED + "88" }} title="Der Flug würde in eine Sperre laufen – Gäste können gebrieft werden, eingestiegen und gestartet wird erst danach."><AlertTriangle size={10} /> {ac.status === "briefing" ? "Boarding" : "Start"} erst ab {fmtHM(h.until)}</span> : null; })()}
           {(() => { const ub = upcomingBlock(ac, Date.now()); return ub ? <span className="rb-blocktag" title={ub.reason || undefined}><Power size={10} /> {ub.afterLanding ? `nach Landung ${ub.min} min` : `${fmtHM(ub.s)}–${fmtHM(ub.e)}`}{ub.reason && <em className="rb-block-why"> · {ub.reason}</em>}</span> : null; })()}
           {ac.status === "aus" && ac.backlog.length > 0 ? (
-            <span className="rb-backlog-tag" style={{ color: RED, borderColor: RED + "88", fontWeight: 700 }} title="Flieger außer Betrieb – wartende Gruppen auf andere Flieger verschieben">
+            <span className="rb-backlog-tag" style={{ color: ink(RED), borderColor: RED + "88", fontWeight: 700 }} title="Flieger außer Betrieb – wartende Gruppen auf andere Flieger verschieben">
               <AlertTriangle size={11} /> {ac.backlog.length} {ac.backlog.length === 1 ? "Gruppe" : "Gruppen"} umbuchen
             </span>
           ) : ac.backlog.length > 0 && (
-            <span className="rb-backlog-tag" style={{ color: AMBER, borderColor: AMBER + "66" }}>
+            <span className="rb-backlog-tag" style={{ color: ink(AMBER), borderColor: AMBER + "66" }}>
               Backlog {ac.backlog.length}
             </span>
           )}
@@ -1623,29 +1651,30 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
   const ticketsUnique = !ticketDup.some(Boolean);
   const ticketsOk = ticketsFilled && ticketsUnique;
   const newOk = namesOk && ticketsOk;
+  const dirty = [...names, ...tickets, ...weights, label, comment, phone].some((v) => String(v || "").trim() !== "");
 
   return (
-    <Modal onClose={onClose} title="Neue Buchung" wide>
+    <Modal onClose={onClose} title="Neue Buchung" wide dirty={dirty}>
       <div className="rb-form">
-        <div className="rb-field">
+        <Field>
           <label>Anzahl Gäste</label>
           <div className="rb-seg">
             {Array.from({ length: maxCap }, (_, i) => i + 1).map((n) => (
-              <button key={n} className={n === guests ? "on" : ""} onClick={() => { setGuests(n); setSelKey(null); }}>{n}</button>
+              <button key={n} className={n === guests ? "on" : ""} aria-pressed={n === guests} onClick={() => { setGuests(n); setSelKey(null); }}>{n}</button>
             ))}
           </div>
-        </div>
+        </Field>
 
-        <div className="rb-field">
+        <Field>
           <label>Gäste · Name, Ticketnummer und Gewicht (kg) je Gast erforderlich · Kind anhaken</label>
           <div className="rb-pax-rows">
             {Array.from({ length: guests }, (_, i) => (
               <div key={i} className="rb-pax-row">
-                <input className="rb-pax-name-in" placeholder={`Name Gast ${i + 1} *`}
+                <input className="rb-pax-name-in" aria-label={`Name Gast ${i + 1}`} placeholder={`Name Gast ${i + 1} *`}
                   value={names[i] || ""} onChange={(e) => { const a = [...names]; a[i] = e.target.value; setNames(a); }} style={!(names[i] || "").trim() ? { borderColor: RED } : undefined} />
-                <input className="rb-pax-ticket-in" placeholder="Ticket *"
+                <input className="rb-pax-ticket-in" aria-label={`Ticketnummer Gast ${i + 1}`} aria-invalid={ticketDup[i] || undefined} placeholder="Ticket *"
                   value={tickets[i] || ""} onChange={(e) => { const a = [...tickets]; a[i] = e.target.value; setTickets(a); }} style={!(tickets[i] || "").trim() || ticketDup[i] ? { borderColor: RED } : undefined} title={ticketDup[i] ? "Ticketnummer bereits vergeben" : undefined} />
-                <input className="rb-pax-w-in" type="number" inputMode="numeric" min="1" placeholder="kg"
+                <input className="rb-pax-w-in" aria-label={`Gewicht Gast ${i + 1} in kg`} type="number" inputMode="numeric" min="1" placeholder="kg"
                   value={weights[i] || ""} onChange={(e) => { const a = [...weights]; a[i] = e.target.value; setWeights(a); }} />
                 <label className="rb-kid-check"><input type="checkbox" checked={!!kids[i]}
                   onChange={(e) => { const a = [...kids]; a[i] = e.target.checked; setKids(a); }} /> Kind</label>
@@ -1653,39 +1682,39 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
             ))}
             <span className="rb-total">Σ {total || 0} kg</span>
           </div>
-        </div>
+        </Field>
 
-        {(!ticketsFilled || !namesOk) && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
-        {!ticketsUnique && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Ticketnummer bereits vergeben: {tickets.slice(0, guests).filter((_, i) => ticketDup[i]).map((t) => t.trim()).join(", ")}</div>}
+        {(!ticketsFilled || !namesOk) && <div className="rb-empty2" style={{ color: ink(RED) }}><AlertTriangle size={14} /> Pflicht: Name und Ticketnummer für jeden Gast.</div>}
+        {!ticketsUnique && <div className="rb-empty2" style={{ color: ink(RED) }}><AlertTriangle size={14} /> Ticketnummer bereits vergeben: {tickets.slice(0, guests).filter((_, i) => ticketDup[i]).map((t) => t.trim()).join(", ")}</div>}
 
         <div className="rb-split">
-          <div className="rb-field">
+          <Field>
             <label>Mobilnummer für SMS (optional)</label>
             <input type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="z. B. 0171 1234567"
               style={phoneBad ? { borderColor: RED } : undefined} />
-            {phoneBad && <span className="rb-hint" style={{ color: RED }}>Nummer ungültig – so wird keine SMS verschickt.</span>}
-          </div>
+            {phoneBad && <span className="rb-hint" style={{ color: ink(RED) }}>Nummer ungültig – so wird keine SMS verschickt.</span>}
+          </Field>
           <div className="rb-field" style={{ justifyContent: "flex-end" }}>
             <label className="rb-kid-check"><input type="checkbox" checked={smsOk} disabled={!phone.trim()} onChange={(e) => setSmsOk(e.target.checked)} /> SMS-Benachrichtigung OK</label>
             <span className="rb-hint" style={{ margin: 0 }}>Ohne Häkchen keine automatische SMS. Nummer wird am Folgetag gelöscht.</span>
           </div>
         </div>
 
-        <div className="rb-field">
+        <Field>
           <label>Name der Buchung (optional)</label>
           <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="z. B. Familie Müller – nur zur Anzeige im Board" />
-        </div>
+        </Field>
 
-        <div className="rb-field">
+        <Field>
           <label>Kommentar (optional)</label>
           <textarea className="rb-comment" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="z. B. Geburtstag, Rollstuhl, Wunsch-Sitzplatz …" />
-        </div>
+        </Field>
 
 
-        <div className="rb-field">
+        <Field>
           <label>{allWeights ? `Mögliche Flieger (${options.length}) · Empfehlung zuerst` : "Mögliche Flieger"}</label>
           {!allWeights && <div className="rb-empty2">Gewichte aller Gäste eingeben → Flieger werden automatisch nach Masse & Schwerpunkt gefiltert. Auch bestehende Buchungen mit freien Plätzen erscheinen, wenn das W&B passt.</div>}
-          {allWeights && options.length === 0 && <div className="rb-empty2" style={{ color: RED }}>Kein Flieger nimmt diese Beladung. Gewichte prüfen oder Gruppe aufteilen.</div>}
+          {allWeights && options.length === 0 && <div className="rb-empty2" style={{ color: ink(RED) }}>Kein Flieger nimmt diese Beladung. Gewichte prüfen oder Gruppe aufteilen.</div>}
           {allWeights && (
             <div className="rb-ac-list">
               {options.map((o, idx) => {
@@ -1703,11 +1732,11 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
                       {isTop && <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>}
                       <div className="rb-ac-opt-top">
                         <span className="rb-ac-reg">{o.ac.reg}</span>
-                        <span className="rb-ac-slot" style={{ color: o.where === "active" ? STATUS.briefing.color : slotFree ? STATUS.frei.color : AMBER }}>
+                        <span className="rb-ac-slot" style={{ color: ink(o.where === "active" ? STATUS.briefing.color : slotFree ? STATUS.frei.color : AMBER) }}>
                           <Clock size={11} /> {o.where === "active" ? "im Briefing" : `${fmtHM(slot)} ·${min}′`}
                         </span>
                       </div>
-                      <span className="rb-ac-type" style={{ color: AMBER }}>
+                      <span className="rb-ac-type" style={{ color: ink(AMBER) }}>
                         <UserPlus size={11} /> dazu zu „{g.label || g.name || "Gruppe"}"{g.ticket ? ` #${g.ticket}` : ""} · {g.guests}/{cap} belegt
                       </span>
                       <div className="rb-ac-wb">
@@ -1723,7 +1752,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
                     {isTop && <span className="rb-recommend-badge"><Star size={10} /> Empfehlung</span>}
                     <div className="rb-ac-opt-top">
                       <span className="rb-ac-reg">{o.ac.reg}</span>
-                      <span className="rb-ac-slot" style={{ color: ab ? RED : slotFree ? STATUS.frei.color : AMBER }}>
+                      <span className="rb-ac-slot" style={{ color: ink(ab ? RED : slotFree ? STATUS.frei.color : AMBER) }}>
                         <Clock size={11} /> {ab ? `frei ab ${fmtHM(slot)} · gesperrt bis ${fmtHM(ab.e)}${ab.reason ? ` (${ab.reason})` : ""}` : slotFree ? "jetzt frei" : `${fmtHM(slot)} ·${min}′`}
                       </span>
                     </div>
@@ -1750,7 +1779,7 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
               ))}
             </div>
           )}
-        </div>
+        </Field>
 
         {chosen && (
           <div className="rb-seating">
@@ -1766,8 +1795,8 @@ function BookingModal({ fleet, onClose, onStartNow, onBacklog, onAddToGroup, bac
 
         {!isJoin && (
           <div className="rb-split">
-            <div className="rb-field"><label>Rückkehr-Zeit (Backlog)</label>
-              <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></div>
+            <Field><label>Rückkehr-Zeit (Backlog)</label>
+              <input type="time" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} /></Field>
           </div>
         )}
       </div>
@@ -1856,7 +1885,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
         <p className="rb-hint" style={{ marginTop: 0 }}>
           Gruppe: {group.name || group.label || "–"}{group.ticket && <> · #{group.ticket}</>} · {group.guests} {group.guests===1?"Gast":"Gäste"} · {group.totalKg} kg
         </p>
-        <div className="rb-field">
+        <Field>
           <label>Ziel-Flieger auswählen</label>
           <div className="rb-ac-list">
             {targets.map(({ ac, ev }, idx) => {
@@ -1872,7 +1901,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
                   <div className="rb-ac-opt-top">
                     <span className="rb-ac-reg">{ac.reg}</span>
                     {ok && slot && (
-                      <span className="rb-ac-slot" style={{ color: slotFree ? STATUS.frei.color : AMBER }}>
+                      <span className="rb-ac-slot" style={{ color: ink(slotFree ? STATUS.frei.color : AMBER) }}>
                         <Clock size={11} /> {slotFree ? "jetzt frei" : fmtHM(slot)}
                       </span>
                     )}
@@ -1884,17 +1913,17 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
                       <span><Gauge size={11} /> CG {ev.cg.toFixed(2)}</span>
                     </div>
                   ) : (
-                    <span style={{ fontSize: 11, color: RED }}><AlertTriangle size={10} /> {reason(ev.state)}</span>
+                    <span style={{ fontSize: 11, color: ink(RED) }}><AlertTriangle size={10} /> {reason(ev.state)}</span>
                   )}
                 </button>
               );
             })}
           </div>
-        </div>
+        </Field>
 
         {chosen && chosen.ev.state === "ok" && (
           <>
-            <div className="rb-field">
+            <Field>
               <label>Einplanen als</label>
               <div className="rb-seg">
                 <button className={toWhere === "briefing" ? "on" : ""} disabled={!targetFrei}
@@ -1905,7 +1934,7 @@ function MoveGroupModal({ fromAc, group, fromWhere, fleet, onClose, onConfirm })
                   In Backlog
                 </button>
               </div>
-            </div>
+            </Field>
             <div className="rb-seating">
               <span className="rb-seating-h">Neue Sitzverteilung · {chosen.ac.reg}</span>
               <div className="rb-seating-rows">
@@ -2023,8 +2052,8 @@ function SeatingModal({ ac, group, onClose, onConfirm }) {
           <div className="rb-seating" style={outside ? { borderColor: RED + "99", background: "rgba(240,80,110,.08)" } : undefined}>
             <span className="rb-seating-h">{isAuto ? "Automatische Verteilung" : "Manuelle Verteilung"}</span>
             <span className="rb-seating-cg">
-              Gesamtmasse <b style={{ color: r.overweight ? RED : undefined }}>{Math.round(r.totalW)} / {num(wb.mtow)} kg</b>
-              {" · "}CG <b style={{ color: cgColor }}>{r.cg.toFixed(3)} {unit}</b> <em>(Grenzen {fwd.toFixed(3)}–{aft.toFixed(3)})</em>
+              Gesamtmasse <b style={{ color: ink(r.overweight ? RED : undefined) }}>{Math.round(r.totalW)} / {num(wb.mtow)} kg</b>
+              {" · "}CG <b style={{ color: ink(cgColor) }}>{r.cg.toFixed(3)} {unit}</b> <em>(Grenzen {fwd.toFixed(3)}–{aft.toFixed(3)})</em>
             </span>
             {auto.state === "ok" && !isAuto && (
               <span className="rb-seating-cg">Automatischer Vorschlag: CG {auto.cg.toFixed(3)} {unit}</span>
@@ -2090,7 +2119,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
               <span className="rb-pass-name">{p.name || `Gast ${i+1}`}{p.ticket ? ` · #${p.ticket}` : ""}{p.child ? " · Kind" : ""}</span>
               <span className="rb-pass-weight">{p.weight} kg</span>
               {canEditPassengers && passengers.length > 1 && (
-                <button className="rb-pass-del" title="Entfernen" onClick={() => {
+                <button className="rb-pass-del" title="Entfernen" aria-label={`${p.name || `Gast ${i + 1}`} entfernen`} onClick={() => {
                   const newPassengers = passengers.filter((_, j) => j !== i);
                   const newWeights = newPassengers.map((pp) => pp.weight);
                   if (newPassengers.length === 0) return;
@@ -2098,6 +2127,7 @@ function GroupRow({ g, isActive, canEditPassengers, ac, perm, onUnboard, onUntak
                   if (ev.state !== "ok") { alert("W&B-Prüfung fehlgeschlagen nach Entfernen."); return; }
                   const updatedGroup = { ...g, guests: newPassengers.length, weights: newWeights, passengers: newPassengers,
                     totalKg: Math.round(ev.totalW), cg: ev.cg, seating: ev.seating, seatingManual: null };
+                  if (!confirm(`${p.name || `Gast ${i + 1}`}${p.ticket ? ` (#${p.ticket})` : ""} aus der Buchung entfernen?`)) return;
                   onRemovePassenger(ac.id, isActive ? "active" : "backlog", isActive ? undefined : g.id, updatedGroup);
                 }}><X size={11} /></button>
               )}
@@ -2229,12 +2259,12 @@ function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, on
   return (
     <>
       <Modal onClose={onClose} title={`${ac.reg} · ${ac.type}`} accent={s.color}>
-        <div className="rb-detail-status" style={{ background: s.soft, borderColor: s.color + "55" }}>
+        <div className="rb-detail-status" style={{ "--st": s.color, background: s.soft, borderColor: s.color + "55" }}>
           <span className="rb-status-pill" style={{ background: s.color }}>{s.label}</span>
           <span className="rb-cap">{cap} {cap === 1 ? "Gast" : "Gäste"} · MTOW {ac.wb?.mtow} kg · Zuladung ~{Math.round(usefulForGuests(ac.wb))} kg · Umlauf {cycleMinOf(ac)} min · Flug {flightMinOf(ac)} min</span>
           {(ac.pilotName || ac.pilotPhone) && <span className="rb-cap">Pilot: {ac.pilotName || "–"}{ac.pilotPhone ? ` · ${ac.pilotPhone}` : ""}</span>}
           {ac.status !== "aus" && (() => { const n = Date.now(); const sl = nextSlotMs(ac, n); const free = ac.status === "frei" && !ac.backlog.length && !blocked;
-            return <span className="rb-slot" style={{ color: free ? STATUS.frei.color : AMBER, borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
+            return <span className="rb-slot" style={{ color: ink(free ? STATUS.frei.color : AMBER), borderColor: (free ? STATUS.frei.color : AMBER) + "55", marginLeft: "auto" }}><Clock size={11} /> {free ? "jetzt frei" : `frei ab ${fmtHM(sl)}`}</span>; })()}
         </div>
 
         <div className="rb-block">
@@ -2314,7 +2344,7 @@ function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, on
                       : ac.status !== "frei" ? "Flieger erst frei machen" : "";
                     return <button className="rb-mini go" disabled={!ok} title={ok ? (early ? "Nächste Gruppe schon briefen – der Flieger ist noch in der Luft" : "") : why} onClick={() => onPull(g.id)}>Briefing <ArrowRight size={13} /></button>;
                   })()}
-                  {perm.book && <button className="rb-mini danger" onClick={() => onRemove(g.id)}><Trash2 size={14} /></button>}
+                  {perm.book && <button className="rb-mini danger" title="Buchung löschen" aria-label="Buchung löschen" onClick={() => { if (confirm(`Buchung „${g.label || g.name || "Gruppe"}“${g.ticket ? ` (#${g.ticket})` : ""} löschen?`)) onRemove(g.id); }}><Trash2 size={14} /></button>}
                 </div>
               </div>
               <GroupRow g={g} isActive={false} canEditPassengers={perm.book}
@@ -2335,7 +2365,7 @@ function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, on
                   <span className="rb-grp-name">Nach der nächsten Landung · {b.min} min</span>
                   <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
                 </div>
-                <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
+                <div className="rb-bl-act"><button className="rb-mini danger" title="Sperre löschen" aria-label="Sperre löschen" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
               </div>
             ))}
             {ranges.map((b) => {
@@ -2343,18 +2373,18 @@ function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, on
               return (
                 <div key={b.id} className="rb-bl-row" style={isNow ? { borderColor: RED + "66" } : undefined}>
                   <div className="rb-bl-info">
-                    <span className="rb-grp-name" style={{ color: isNow ? RED : undefined }}>{b.afterLanding ? <>Nach der Landung · {b.min} min <em style={{ fontStyle: "normal", color: "var(--txt2)", fontWeight: 400 }}>(voraussichtl. {fmtHM(b.s)}–{fmtHM(b.e)})</em></> : <>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</>}</span>
+                    <span className="rb-grp-name" style={{ color: ink(isNow ? RED : undefined) }}>{b.afterLanding ? <>Nach der Landung · {b.min} min <em style={{ fontStyle: "normal", color: "var(--txt2)", fontWeight: 400 }}>(voraussichtl. {fmtHM(b.s)}–{fmtHM(b.e)})</em></> : <>{fmtHM(b.s)}–{fmtHM(b.e)}{isNow && " · aktiv"}</>}</span>
                     <span className="rb-grp-meta">{b.reason || "gesperrt"}</span>
                   </div>
-                  <div className="rb-bl-act"><button className="rb-mini danger" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
+                  <div className="rb-bl-act"><button className="rb-mini danger" title="Sperre löschen" aria-label="Sperre löschen" onClick={() => onRemoveBlock(b.id)}><Trash2 size={14} /></button></div>
                 </div>
               );
             })}
             <div className="rb-blockform">
-              <input type="time" value={bStart} onChange={(e) => setBStart(e.target.value)} />
+              <input type="time" aria-label="Sperre von" value={bStart} onChange={(e) => setBStart(e.target.value)} />
               <span className="rb-dash">–</span>
-              <input type="time" value={bEnd} onChange={(e) => setBEnd(e.target.value)} />
-              <input className="rb-block-reason" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Grund (z. B. Tankstopp)" />
+              <input type="time" aria-label="Sperre bis" value={bEnd} onChange={(e) => setBEnd(e.target.value)} />
+              <input className="rb-block-reason" aria-label="Grund der Sperre" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Grund (z. B. Tankstopp)" />
               <button className="rb-mini go" onClick={addBlk}><Plus size={14} /> Sperren</button>
               <span className="rb-quick-sep">|</span>
               <button className="rb-mini" title="Ab jetzt 5 min sperren" onClick={() => quickBlock(5)}>+5 min</button>
@@ -2379,7 +2409,7 @@ function DetailModal({ ac, fleet, role, perm, leadMin, onCancelNext, onClose, on
               <span className="rb-reason-hint">Der Grund gilt für „Sperren“ und die Schnell-Sperren.</span>
             </div>
             {bError && (
-              <div className="rb-empty2" style={{ color: RED, borderColor: RED + "55" }} role="alert">
+              <div className="rb-empty2" style={{ color: ink(RED), borderColor: RED + "55" }} role="alert">
                 <AlertTriangle size={14} /> {bError}
               </div>
             )}
@@ -2440,8 +2470,8 @@ function SmsInfo({ ac, g }) {
       {(g.phone || !waAll.length) && (
         <div className="rb-sms-head">
           <Smartphone size={13} />
-          {g.phone ? <span>{g.phone}{!valid && <em style={{ color: RED }}> (ungültig)</em>}</span> : <span>keine Nummer mehr</span>}
-          {g.phone && <span className="rb-sms-ok" style={{ color: g.smsOk ? STATUS.frei.color : "var(--txt3)" }}>{g.smsOk ? "Auto-SMS OK" : "keine Auto-SMS"}</span>}
+          {g.phone ? <span>{g.phone}{!valid && <em style={{ color: ink(RED) }}> (ungültig)</em>}</span> : <span>keine Nummer mehr</span>}
+          {g.phone && <span className="rb-sms-ok" style={{ color: ink(g.smsOk ? STATUS.frei.color : "var(--txt3)") }}>{g.smsOk ? "Auto-SMS OK" : "keine Auto-SMS"}</span>}
           {ctx.canSend && (valid || waOpen.length > 0) && !waAll.length && (
             <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> SMS senden</button>
           )}
@@ -2451,7 +2481,7 @@ function SmsInfo({ ac, g }) {
         <div className="rb-sms-head">
           <MessageCircle size={13} />
           <span>WhatsApp: {waAll.map((w) => w.to).join(", ")}</span>
-          <span className="rb-sms-ok" style={{ color: waOpen.length ? STATUS.frei.color : "var(--txt3)" }}>{waOpen.length ? "Chat offen" : "Chat abgelaufen (24 h)"}</span>
+          <span className="rb-sms-ok" style={{ color: ink(waOpen.length ? STATUS.frei.color : "var(--txt3)") }}>{waOpen.length ? "Chat offen" : "Chat abgelaufen (24 h)"}</span>
           {ctx.canSend && (valid || waOpen.length > 0) && (
             <button className="rb-mini" style={{ marginLeft: "auto" }} onClick={() => ctx.open(ac.id, g.id)}><Send size={13} /> Nachricht senden</button>
           )}
@@ -2495,7 +2525,7 @@ function SmsPreview({ text, vars }) {
   return (
     <div>
       <div className="rb-sms-preview">{filled || <em style={{ color: "var(--txt3)" }}>(leer)</em>}</div>
-      <div className="rb-sms-count" style={{ color: p.parts > 1 ? AMBER : "var(--txt2)" }}>
+      <div className="rb-sms-count" style={{ color: ink(p.parts > 1 ? AMBER : "var(--txt2)") }}>
         {p.chars} / {p.limit} Zeichen · {p.parts} {p.parts === 1 ? "SMS" : "SMS-Teile"}{p.unicode ? " · Unicode (Sonderzeichen → 70 je SMS)" : ""}
       </div>
     </div>
@@ -2541,30 +2571,30 @@ function SmsDialog({ ac, g, onClose }) {
   return (
     <Modal onClose={onClose} title={`${ch} an ${groupName(g) || "Gast"}`} accent={ctx.cfg.dryRun ? AMBER : STATUS.frei.color}>
       <div className="rb-form">
-        <div className="rb-empty2" style={{ color: ctx.cfg.dryRun ? AMBER : "var(--txt)" }}>
+        <div className="rb-empty2" style={{ color: ink(ctx.cfg.dryRun ? AMBER : "var(--txt)") }}>
           {viaWa ? <><MessageCircle size={14} /> WhatsApp {waOpen.map((w) => w.to).join(", ")}</> : <><Smartphone size={14} /> {g.phone}</>} · {ac.reg}
           {viaWa ? " · kostenlos, echter Versand" : ctx.cfg.dryRun ? " · Testmodus: nur Protokoll, keine echte SMS" : " · echter Versand"}
         </div>
-        {blocked && <div className="rb-empty2" style={{ color: RED }}><AlertTriangle size={14} /> Zugang zum SMS-Dienst fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
+        {blocked && <div className="rb-empty2" style={{ color: ink(RED) }}><AlertTriangle size={14} /> Zugang zum SMS-Dienst fehlt auf dem Server – echter Versand ist deaktiviert.</div>}
         {!viaWa && !g.smsOk && <p className="rb-hint" style={{ margin: 0 }}>Hinweis: Für diese Buchung ist keine automatische SMS freigegeben.</p>}
         {viaWa && <p className="rb-hint" style={{ margin: 0 }}>Der Gast hat per WhatsApp geschrieben – die Nachricht geht kostenlos in seinen Chat statt als SMS.</p>}
-        <div className="rb-field">
+        <Field>
           <label>Vorlage</label>
           <select value={tplId} onChange={(e) => pick(e.target.value)}>
             <option value="">Freitext</option>
             {templates.map((t) => <option key={t.id} value={t.id}>{t.name || "Vorlage"}</option>)}
           </select>
-        </div>
-        <div className="rb-field">
+        </Field>
+        <Field>
           <label>Text</label>
           <textarea className="rb-comment" rows={4} value={text} onChange={(e) => { setText(e.target.value); setTplId(""); }} />
           <PlaceholderButtons onInsert={(ph) => { setText((t) => t + ph); setTplId(""); }} />
-        </div>
-        <div className="rb-field">
+        </Field>
+        <Field>
           <label>Vorschau</label>
           <SmsPreview text={text} vars={vars} />
-        </div>
-        {result && <div className="rb-empty2" style={{ color: result.ok ? STATUS.frei.color : RED }}>{result.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {result.msg}</div>}
+        </Field>
+        {result && <div className="rb-empty2" style={{ color: ink(result.ok ? STATUS.frei.color : RED) }}>{result.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {result.msg}</div>}
       </div>
       <div className="rb-modal-foot">
         <button className="rb-ghost" onClick={onClose}>{result && result.ok ? "Schließen" : "Abbrechen"}</button>
@@ -2581,11 +2611,11 @@ function SmsRuleEditor({ rule, onSave, onCancel }) {
   return (
     <div className="rb-sms-editor">
       <div className="rb-split">
-        <div className="rb-field"><label>Name</label><input value={r.name || ""} onChange={(e) => set("name", e.target.value)} placeholder="z. B. 10 Min vorher" /></div>
-        <div className="rb-field"><label>{r.type === "shift" ? "Verschiebung um mehr als (min)" : "Minuten vor der Slotzeit"}</label>
-          <input type="number" min="1" value={r.minutes} onChange={(e) => set("minutes", e.target.value === "" ? "" : Number(e.target.value))} style={!minutesOk ? { borderColor: RED } : undefined} /></div>
+        <Field><label>Name</label><input value={r.name || ""} onChange={(e) => set("name", e.target.value)} placeholder="z. B. 10 Min vorher" /></Field>
+        <Field><label>{r.type === "shift" ? "Verschiebung um mehr als (min)" : "Minuten vor der Slotzeit"}</label>
+          <input type="number" min="1" value={r.minutes} onChange={(e) => set("minutes", e.target.value === "" ? "" : Number(e.target.value))} style={!minutesOk ? { borderColor: RED } : undefined} /></Field>
       </div>
-      <div className="rb-field"><label>Auslöser</label>
+      <Field><label>Auslöser</label>
         <div className="rb-seg">
           <button className={r.type === "before" ? "on" : ""} onClick={() => set("type", "before")}>X Min vor Slot</button>
           <button className={r.type === "shift" ? "on" : ""} onClick={() => set("type", "shift")}>Slot verschoben</button>
@@ -2593,12 +2623,12 @@ function SmsRuleEditor({ rule, onSave, onCancel }) {
         <span className="rb-hint" style={{ margin: 0 }}>{r.type === "shift"
           ? "Nur wenn zu dieser Buchung schon eine SMS rausging und sich die berechnete Slotzeit seitdem um mehr als Y Minuten verschoben hat. {minuten} = Verschiebung."
           : "Feuert, sobald die aktuell berechnete Slotzeit höchstens X Minuten entfernt ist. {minuten} = Minuten bis zum Slot."} Jede Regel feuert höchstens einmal pro Buchung.</span>
-      </div>
-      <div className="rb-field"><label>Nachricht</label>
+      </Field>
+      <Field><label>Nachricht</label>
         <textarea className="rb-comment" rows={3} value={r.text || ""} onChange={(e) => set("text", e.target.value)} />
         <PlaceholderButtons onInsert={(ph) => set("text", (r.text || "") + ph)} />
-      </div>
-      <div className="rb-field"><label>Vorschau (Beispieldaten)</label><SmsPreview text={r.text} vars={SMS_SAMPLE(r.minutes)} /></div>
+      </Field>
+      <Field><label>Vorschau (Beispieldaten)</label><SmsPreview text={r.text} vars={SMS_SAMPLE(r.minutes)} /></Field>
       <label className="rb-kid-check"><input type="checkbox" checked={!!r.active} onChange={(e) => set("active", e.target.checked)} /> Regel aktiv</label>
       <div className="rb-sms-editor-foot">
         <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
@@ -2612,12 +2642,12 @@ function SmsTemplateEditor({ template, onSave, onCancel }) {
   const [t, setT] = useState(template);
   return (
     <div className="rb-sms-editor">
-      <div className="rb-field"><label>Name</label><input value={t.name || ""} onChange={(e) => setT({ ...t, name: e.target.value })} placeholder="z. B. Bitte zum Briefing" /></div>
-      <div className="rb-field"><label>Text</label>
+      <Field><label>Name</label><input value={t.name || ""} onChange={(e) => setT({ ...t, name: e.target.value })} placeholder="z. B. Bitte zum Briefing" /></Field>
+      <Field><label>Text</label>
         <textarea className="rb-comment" rows={3} value={t.text || ""} onChange={(e) => setT({ ...t, text: e.target.value })} />
         <PlaceholderButtons onInsert={(ph) => setT({ ...t, text: (t.text || "") + ph })} />
-      </div>
-      <div className="rb-field"><label>Vorschau (Beispieldaten)</label><SmsPreview text={t.text} vars={SMS_SAMPLE(10)} /></div>
+      </Field>
+      <Field><label>Vorschau (Beispieldaten)</label><SmsPreview text={t.text} vars={SMS_SAMPLE(10)} /></Field>
       <div className="rb-sms-editor-foot">
         <button className="rb-ghost" onClick={onCancel}>Abbrechen</button>
         <button className="rb-secondary" disabled={!(t.text || "").trim()} onClick={() => onSave({ ...t, name: (t.name || "").trim() || "Vorlage", text: t.text.trim() })}><Check size={15} /> Vorlage speichern</button>
@@ -2646,16 +2676,16 @@ function SmsSettings({ cfg, onAction }) {
         <label className="rb-kid-check"><input type="checkbox" checked={!!s.auto} onChange={(e) => onAction({ type: "setSms", patch: { auto: e.target.checked } })} /> <Smartphone size={13} /> SMS an (automatisch nach Regeln)</label>
         <label className="rb-kid-check"><input type="checkbox" checked={!!s.dryRun} onChange={(e) => setDryRun(e.target.checked)} /> Testmodus für SMS (nichts wird verschickt)</label>
       </div>
-      <div className="rb-field" style={{ marginTop: 10 }}>
+      <Field style={{ marginTop: 10 }}>
         <label>Absendername (max. 11 Zeichen, nur Buchstaben/Ziffern/Leerzeichen)</label>
         <div style={{ display: "flex", gap: 8 }}>
           <input value={sender} maxLength={15} onChange={(e) => setSender(e.target.value)} style={!senderOk ? { borderColor: RED } : undefined} />
           <button className="rb-secondary" disabled={!senderOk || sender.trim() === s.sender} onClick={() => onAction({ type: "setSms", patch: { sender: sender.trim() } })}><Check size={15} /> Speichern</button>
         </div>
-      </div>
+      </Field>
       <p className="rb-hint">
         {s.dryRun ? "Testmodus AN: SMS werden nur im Board protokolliert (Kennzeichen „Test“), kein API-Aufruf." : "Testmodus AUS: echter Versand."}
-        {ctx.status && <> · Server-Token: <b style={{ color: ctx.status.tokenConfigured ? STATUS.frei.color : RED }}>{ctx.status.tokenConfigured ? "gesetzt" : "fehlt"}</b> · Cron-Endpoint: {ctx.status.tickEndpoint ? "aktiv" : "aus"}</>}
+        {ctx.status && <> · Server-Token: <b style={{ color: ink(ctx.status.tokenConfigured ? STATUS.frei.color : RED) }}>{ctx.status.tokenConfigured ? "gesetzt" : "fehlt"}</b> · Cron-Endpoint: {ctx.status.tickEndpoint ? "aktiv" : "aus"}</>}
       </p>
 
       <div className="rb-block-head" style={{ marginTop: 12 }}><h4 style={{ margin: 0, fontSize: 13 }}>Automatische Regeln</h4>
@@ -2671,7 +2701,7 @@ function SmsSettings({ cfg, onAction }) {
           <div className="rb-bl-act">
             <label className="rb-kid-check" title="aktiv"><input type="checkbox" checked={!!r.active} onChange={(e) => onAction({ type: "saveSmsRule", rule: { ...r, active: e.target.checked } })} /></label>
             <button className="rb-mini" onClick={() => setEdit({ kind: "rule", item: r })}>Bearbeiten</button>
-            <button className="rb-mini danger" onClick={() => { if (confirm(`Regel „${r.name || "Regel"}" löschen?`)) onAction({ type: "removeSmsRule", ruleId: r.id }); }}><Trash2 size={14} /></button>
+            <button className="rb-mini danger" title="Regel löschen" aria-label="Regel löschen" onClick={() => { if (confirm(`Regel „${r.name || "Regel"}" löschen?`)) onAction({ type: "removeSmsRule", ruleId: r.id }); }}><Trash2 size={14} /></button>
           </div>
         </div>
       ))}
@@ -2691,7 +2721,7 @@ function SmsSettings({ cfg, onAction }) {
           </div>
           <div className="rb-bl-act">
             <button className="rb-mini" onClick={() => setEdit({ kind: "template", item: t })}>Bearbeiten</button>
-            <button className="rb-mini danger" onClick={() => { if (confirm(`Vorlage „${t.name || "Vorlage"}" löschen?`)) onAction({ type: "removeSmsTemplate", templateId: t.id }); }}><Trash2 size={14} /></button>
+            <button className="rb-mini danger" title="Vorlage löschen" aria-label="Vorlage löschen" onClick={() => { if (confirm(`Vorlage „${t.name || "Vorlage"}" löschen?`)) onAction({ type: "removeSmsTemplate", templateId: t.id }); }}><Trash2 size={14} /></button>
           </div>
         </div>
       ))}
@@ -2733,18 +2763,18 @@ function MessagesModal({ sent, onClose }) {
   return (
     <Modal onClose={onClose} title="Nachricht an Helfer" accent="#22D3EE">
       <div className="rb-form">
-        <div className="rb-field"><label>Nachricht (max. {MSG_TEXT_MAX} Zeichen)</label>
+        <Field><label>Nachricht (max. {MSG_TEXT_MAX} Zeichen)</label>
           <textarea rows={3} maxLength={MSG_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} placeholder="z. B. Wetter: 15 Minuten Pause, alle Flieger am Boden lassen." />
-        </div>
-        <div className="rb-field"><label>An</label>
+        </Field>
+        <Field><label>An</label>
           <div className="rb-reason-chips">
             <button className={"rb-chip" + (all ? " on" : "")} onClick={() => setRoles(all ? [] : MESSAGE_ROLES)}>Alle</button>
             {MESSAGE_ROLES.map((r) => (
               <button key={r} className={"rb-chip" + (roles.includes(r) ? " on" : "")} onClick={() => toggle(r)}>{(ROLE_META[r] || {}).label || r}</button>
             ))}
           </div>
-        </div>
-        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: "#2DD46A" } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
+        </Field>
+        {msg && <div className={msg.ok ? "rb-empty2" : "rb-login-error"} style={msg.ok ? { color: ink("#2DD46A") } : undefined}>{msg.ok ? <Check size={14} /> : <AlertTriangle size={14} />} {msg.text}</div>}
         <button className="rb-go" disabled={busy || !text.trim() || !roles.length} onClick={send}><Send size={16} /> Senden</button>
 
         <h4 style={{ margin: "14px 0 0" }}>Gesendet (letzte 24 Stunden)</h4>
@@ -2752,7 +2782,7 @@ function MessagesModal({ sent, onClose }) {
         {sent.map((m) => (
           <div key={m.id} className={"rb-msg-row" + (m.recalled ? " rb-msg-recalled" : "")}>
             <div className="rb-msg-top"><b>{fmtHM(m.ts)}</b> · {m.from} → {m.toNames ? m.toNames.join(", ") || "–" : roleList(m.roles)}
-              <span className="rb-msg-count" style={{ color: m.open.length ? AMBER : STATUS.frei.color }}>{m.acked.length}/{m.acked.length + m.open.length} quittiert</span>
+              <span className="rb-msg-count" style={{ color: ink(m.open.length ? AMBER : STATUS.frei.color) }}>{m.acked.length}/{m.acked.length + m.open.length} quittiert</span>
             </div>
             {m.recalled
               ? <div className="rb-msg-recall-note"><X size={12} /> zurückgerufen {fmtHM(m.recalled.ts)} von {m.recalled.by}</div>
@@ -2826,7 +2856,7 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
                   <button className="rb-lane-head rb-tl-head" onClick={() => onOpen(ac.id)} style={{ width: headW, borderColor: st.color + "66" }}>
                     <span className="rb-reg"><ColorDot color={ac.color} />{ac.reg}</span>
                     <span className="rb-lane-type">{ac.type}</span>
-                    <span className="rb-lane-status" style={{ color: st.color }}>{st.label}</span>
+                    <span className="rb-lane-status" style={{ color: ink(st.color) }}>{st.label}</span>
                     <span className="rb-lane-count">{bookingsOf(items)} {bookingsOf(items) === 1 ? "Buchung" : "Buchungen"}
                       {n >= backlogWarn && <span className="rb-backlog-info" title={`Schon ${n} Gruppen warten (Hinweis ab ${backlogWarn})`}><Info size={13} /></span>}
                     </span>
@@ -2846,7 +2876,7 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
                           className={"rb-booking-card rb-tl-card" + (dragOver === g.id ? " rb-drop" : "") + (w < 90 ? " tiny" : "")}
                           style={{ left: x(s) + 2, width: w, borderColor: m.color + "88", background: `linear-gradient(90deg, ${m.color}22, var(--panel) 70%)` }}
                           title={`${g.label || g.name || "Gruppe"} · ${fmtHM(s)}–${fmtHM(e)} · ${g.guests} ${g.guests === 1 ? "Gast" : "Gäste"}${g.ticket ? ` · #${g.ticket}` : ""} · ${m.label}`}
-                          onClick={() => onOpen(ac.id)} onKeyDown={(ev) => { if (ev.key === "Enter") onOpen(ac.id); }}
+                          onClick={() => onOpen(ac.id)} onKeyDown={(ev) => { if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); onOpen(ac.id); } }}
                           draggable={movable}
                           onDragStart={(ev) => { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", g.id); setDrag({ acId: ac.id, groupId: g.id }); }}
                           onDragEnd={() => { setDrag(null); setDragOver(null); }}
@@ -2890,7 +2920,7 @@ function BookingsView({ fleet, onOpen, canReorder, onReorder, backlogWarn }) {
           </div>
         </div>
         <p className="rb-hint rb-tl-legend">
-          <span style={{ color: STATUS.briefing.color }}>■</span> Briefing · <span style={{ color: STATUS.boarded.color }}>■</span> Geboarded · <span style={{ color: STATUS.luft.color }}>■</span> in der Luft · <span style={{ color: AMBER }}>■</span> wartet · <span style={{ color: RED }}>▨</span> Sperre · Balken = ein Umlauf, Zeiten wie auf den Kacheln.
+          <span style={{ color: ink(STATUS.briefing.color) }}>■</span> Briefing · <span style={{ color: ink(STATUS.boarded.color) }}>■</span> Geboarded · <span style={{ color: ink(STATUS.luft.color) }}>■</span> in der Luft · <span style={{ color: ink(AMBER) }}>■</span> wartet · <span style={{ color: ink(RED) }}>▨</span> Sperre · Balken = ein Umlauf, Zeiten wie auf den Kacheln.
         </p>
       </div>
     </main>
@@ -2917,10 +2947,10 @@ function PrintStationPanel({ jobs, onReprint, onStop }) {
             const [txt, col] = JOB_STATUS[j.status] || [j.status, "var(--txt2)"];
             return (
               <div key={j.id} className="rb-station-row">
-                <span style={{ color: col, fontWeight: 700, minWidth: 66 }}>{txt}</span>
+                <span style={{ color: ink(col), fontWeight: 700, minWidth: 66 }}>{txt}</span>
                 <b>{fmtHM(j.ts)}</b>
                 <span>{j.reg}{j.label ? ` · ${j.label}` : ""}{j.by ? ` · von ${j.by}` : ""}{j.reprint ? " · nochmal" : ""}</span>
-                {j.error && <span style={{ color: "#F0506E" }}>{j.error}</span>}
+                {j.error && <span style={{ color: ink("#F0506E") }}>{j.error}</span>}
                 {(j.status === "done" || j.status === "error") && <button className="rb-mini" onClick={() => onReprint(j.id)}><Printer size={13} /> Nochmal</button>}
               </div>
             );
@@ -2986,8 +3016,8 @@ function WhatsAppSettings({ cfg }) {
     <div style={{ marginTop: 14 }}>
       <h4 style={{ margin: "0 0 8px", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> WhatsApp</h4>
       <p className="rb-hint" style={{ marginTop: 0 }}>
-        Versand: <b style={{ color: wa.configured ? STATUS.frei.color : "var(--txt3)" }}>{wa.configured ? "eingerichtet" : "nicht eingerichtet"}</b>
-        {" · "}Empfang (Webhook): <b style={{ color: wa.webhook ? STATUS.frei.color : "var(--txt3)" }}>{wa.webhook ? "aktiv" : "aus"}</b>
+        Versand: <b style={{ color: ink(wa.configured ? STATUS.frei.color : "var(--txt3)") }}>{wa.configured ? "eingerichtet" : "nicht eingerichtet"}</b>
+        {" · "}Empfang (Webhook): <b style={{ color: ink(wa.webhook ? STATUS.frei.color : "var(--txt3)") }}>{wa.webhook ? "aktiv" : "aus"}</b>
         {nice && <> · Nummer: <b>{nice}</b></>}
       </p>
       <p className="rb-hint">Gäste scannen den QR-Code und senden die vorbereitete Startnachricht; der Bot fragt dann nach der Ticketnummer. Danach gehen Erinnerungen nach den Regeln oben kostenlos per WhatsApp statt per SMS. „Status“ liefert den aktuellen Stand, „Stopp“ meldet ab. Der SMS-Testmodus gilt nicht für WhatsApp. Ist WhatsApp oben ausgeschaltet, meldet der Bot nur „gerade nicht aktiv“.</p>
@@ -3069,9 +3099,9 @@ function GuestLinksEditor({ cfg, onSaveConfig }) {
             {errs[i] && <span className="rb-guest-link-err">{errs[i]}</span>}
           </div>
           <div className="rb-guest-link-btns">
-            <button className="rb-icon-btn" title="Nach oben" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={15} /></button>
-            <button className="rb-icon-btn" title="Nach unten" disabled={i === rows.length - 1} onClick={() => move(i, 1)}><ChevronDown size={15} /></button>
-            <button className="rb-icon-btn" title="Entfernen" onClick={() => { setDone(false); setRows((rs) => rs.filter((_, j) => j !== i)); }}><Trash2 size={15} /></button>
+            <button className="rb-icon-btn" title="Nach oben" aria-label="Nach oben" disabled={i === 0} onClick={() => move(i, -1)}><ChevronUp size={15} /></button>
+            <button className="rb-icon-btn" title="Nach unten" aria-label="Nach unten" disabled={i === rows.length - 1} onClick={() => move(i, 1)}><ChevronDown size={15} /></button>
+            <button className="rb-icon-btn" title="Entfernen" aria-label="Entfernen" onClick={() => { setDone(false); setRows((rs) => rs.filter((_, j) => j !== i)); }}><Trash2 size={15} /></button>
           </div>
         </div>
       ))}
@@ -3250,23 +3280,23 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
       {perm.texts && <div className="rb-cfg-block">
         <h4 style={{ margin: "0 0 10px" }}>Anzeige & Texte</h4>
         <div className="rb-split">
-          <div className="rb-field"><label>Titel</label>
-            <input value={APP_TITLE} disabled readOnly title="Der Name der App ist fest" /></div>
-          <div className="rb-field"><label>Untertitel</label>
-            <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></div>
+          <Field><label>Titel</label>
+            <input value={APP_TITLE} disabled readOnly title="Der Name der App ist fest" /></Field>
+          <Field><label>Untertitel</label>
+            <input value={texts.subtitle} onChange={(e) => { setTexts({ ...texts, subtitle: e.target.value }); setSavedTexts(false); }} placeholder="Open Airport Freiburg" /></Field>
         </div>
-        <div className="rb-field"><label>Veranstaltung (für Haftungserklärung auf dem Beladeplan)</label>
-          <input value={texts.eventName} onChange={(e) => { setTexts({ ...texts, eventName: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Open Airport Freiburg 2026" /></div>
+        <Field><label>Veranstaltung (für Haftungserklärung auf dem Beladeplan)</label>
+          <input value={texts.eventName} onChange={(e) => { setTexts({ ...texts, eventName: e.target.value }); setSavedTexts(false); }} placeholder="z. B. Open Airport Freiburg 2026" /></Field>
         <label className="rb-kid-check" style={{ marginTop: 10 }}>
           <input type="checkbox" checked={cfg?.autoPrint !== false} onChange={(e) => onSaveConfig({ autoPrint: e.target.checked })} /> Beladeplan automatisch beim Briefing drucken
         </label>
-        <div className="rb-field" style={{ marginTop: 8 }}>
+        <Field style={{ marginTop: 8 }}>
           <label>Beladeplan drucken – Standard für Geräte ohne eigene Wahl</label>
           <select value={cfg?.printMode === "station" ? "station" : "local"} onChange={(e) => onSaveConfig({ printMode: e.target.value })}>
             <option value="local">auf dem eigenen Gerät (Druckdialog dort)</option>
             <option value="station">an der Druckstation (Gerät mit Drucker)</option>
           </select>
-        </div>
+        </Field>
         {cfg?.printMode === "station" && (
           <p className="rb-hint" style={{ marginTop: 4 }}>
             Am Gerät mit Drucker oben auf das Drucker-Symbol tippen → „Dieses Gerät ist die Druckstation“. Jedes Gerät kann dort auch selbst wählen, ob es selbst druckt oder an die Station schickt. Ohne Druckdialog druckt es,
@@ -3274,12 +3304,12 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
           </p>
         )}
         <GuestStatusSettings cfg={cfg} onSaveConfig={onSaveConfig} />
-        <div className="rb-field" style={{ marginTop: 10 }}>
+        <Field style={{ marginTop: 10 }}>
           <label>Nächste Gruppe briefen ab so vielen Minuten vor der geplanten Landung</label>
           <input type="number" min="0" max="60" value={earlyBriefMinOf(cfg)}
             onChange={(e) => { const v = Math.round(Number(e.target.value)); if (v >= 0 && v <= 60) onSaveConfig({ earlyBriefMin: v }); }} />
           <span className="rb-hint" style={{ margin: 0 }}>Solange der Flieger fliegt, kann die Groundcrew die nächste Gruppe schon holen und briefen. 0 = erst ab der geplanten Landezeit.</span>
-        </div>
+        </Field>
         <div className="rb-field rb-backlog-warn-field" style={{ marginTop: 10 }}>
           <label>Info-Symbol, wenn so viele Gruppen an einem Flieger warten</label>
           <input type="number" min="1" max="50" value={backlogWarnOf(cfg)}
@@ -3290,19 +3320,19 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
           Öffentlich unter <a href={`${location.origin}/datenschutz`} target="_blank" rel="noopener noreferrer">{location.origin}/datenschutz</a> –
           diese Adresse bei Meta als Datenschutzrichtlinien-URL eintragen. Text vom Verein prüfen lassen (kein Rechtsrat).
         </p>
-        <div className="rb-field"><label>Verantwortlicher (Vereinsname, Anschrift – mehrzeilig)</label>
+        <Field><label>Verantwortlicher (Vereinsname, Anschrift – mehrzeilig)</label>
           <textarea className="rb-comment" rows={3} maxLength={PRIVACY_CONTROLLER_MAX} value={texts.privacyController}
-            onChange={(e) => { setTexts({ ...texts, privacyController: e.target.value }); setSavedTexts(false); }} placeholder={"Akaflieg Freiburg e. V.\nStraße 1\n79100 Freiburg"} /></div>
+            onChange={(e) => { setTexts({ ...texts, privacyController: e.target.value }); setSavedTexts(false); }} placeholder={"Akaflieg Freiburg e. V.\nStraße 1\n79100 Freiburg"} /></Field>
         <div className="rb-split">
-          <div className="rb-field"><label>Kontakt-E-Mail für Datenschutz</label>
+          <Field><label>Kontakt-E-Mail für Datenschutz</label>
             <input value={texts.privacyEmail} style={!emailOk ? { borderColor: RED } : undefined}
-              onChange={(e) => { setTexts({ ...texts, privacyEmail: e.target.value }); setSavedTexts(false); }} placeholder="datenschutz@…" /></div>
-          <div className="rb-field"><label>SMS-Dienstleister (leer = Abschnitt entfällt)</label>
+              onChange={(e) => { setTexts({ ...texts, privacyEmail: e.target.value }); setSavedTexts(false); }} placeholder="datenschutz@…" /></Field>
+          <Field><label>SMS-Dienstleister (leer = Abschnitt entfällt)</label>
             <input value={texts.privacySmsProvider} maxLength={CONFIG_TEXT_MAX}
-              onChange={(e) => { setTexts({ ...texts, privacySmsProvider: e.target.value }); setSavedTexts(false); }} placeholder="Name und Sitz des Anbieters" /></div>
+              onChange={(e) => { setTexts({ ...texts, privacySmsProvider: e.target.value }); setSavedTexts(false); }} placeholder="Name und Sitz des Anbieters" /></Field>
         </div>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 8 }}>
-          {savedTexts &&<span style={{ color: STATUS.frei.color, fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
+          {savedTexts &&<span style={{ color: ink(STATUS.frei.color), fontSize: 12.5 }}><Check size={13} /> gespeichert</span>}
           <button className="rb-secondary" disabled={!textsDirty || !emailOk} onClick={() => { onSaveConfig({ subtitle: texts.subtitle.trim(), eventName: texts.eventName.trim(), ...Object.fromEntries(PRIV.map((k) => [k, texts[k].trim()])) }); setSavedTexts(true); }}>
             <Check size={15} /> Texte speichern
           </button>
@@ -3332,7 +3362,7 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
                 title={r.status === "submitted" ? "Angaben prüfen und freigeben" : "Noch nichts zum Prüfen da"}>
                 <span className="rb-fleet-reg">{r.data?.reg || "Neuer Flieger"}<em className="rb-ex"> · Platzhalter</em></span>
                 <span className="rb-fleet-type">{[r.data?.type, r.data?.pilotName].filter(Boolean).join(" · ") || "Pilot-Link"}{r.note ? ` — ${r.note}` : ""}</span>
-                <span className="rb-fleet-wb" style={{ color: st.c }}>{r.status === "submitted" && !expired ? <Check size={12} /> : <Hourglass size={12} />} {st.t}</span>
+                <span className="rb-fleet-wb" style={{ color: ink(st.c) }}>{r.status === "submitted" && !expired ? <Check size={12} /> : <Hourglass size={12} />} {st.t}</span>
               </button>
               <button className="rb-mini" title="Link kopieren" aria-label="Link kopieren" onClick={async () => { if (!(await copyText(pilotUrl(r)))) prompt("Link kopieren:", pilotUrl(r)); }}><Link2 size={15} /></button>
               {expired && <button className="rb-mini" title="Link wieder 30 Tage gültig machen" aria-label="Link verlängern" onClick={() => reopenReq(r)}><RotateCcw size={15} /></button>}
@@ -3347,14 +3377,14 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
               <button className="rb-fleet-main" onClick={() => setEditId(a.id)}>
                 <span className="rb-fleet-reg">{a.reg}</span>
                 <span className="rb-fleet-type">{a.type} · {capOf(a)} {capOf(a) === 1 ? "Gast" : "Gäste"}</span>
-                <span className="rb-fleet-wb" style={{ color: ok ? STATUS.frei.color : AMBER }}>
+                <span className="rb-fleet-wb" style={{ color: ink(ok ? STATUS.frei.color : AMBER) }}>
                   {ok ? <><Check size={12} /> W&B {a.wb.mtow}kg / Zul. ~{Math.round(usefulForGuests(a.wb))}kg</> : <><AlertTriangle size={12} /> W&B unvollständig</>}
                   {a.example && <em className="rb-ex"> · Beispiel</em>}
                 </span>
               </button>
               <button className="rb-mini" title={`${a.reg} als Datei exportieren`} aria-label={`${a.reg} exportieren`} onClick={() => exportOne(a)}><Download size={15} /></button>
               {isAdmin && <button className="rb-mini" title={`${a.reg} duplizieren (Typ, W&B und Zeiten übernehmen)`} aria-label={`${a.reg} duplizieren`} onClick={() => duplicate(a)}><Copy size={15} /></button>}
-              {isAdmin && <button className="rb-mini danger" onClick={() => remove(a.id)}><Trash2 size={15} /></button>}
+              {isAdmin && <button className="rb-mini danger" title={`${a.reg} löschen`} aria-label={`${a.reg} löschen`} onClick={() => remove(a.id)}><Trash2 size={15} /></button>}
             </div>
           );
         })}
@@ -3384,10 +3414,10 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
         <div className="rb-form">
           {!linkDlg.link ? <>
             <p className="rb-hint" style={{ marginTop: 0 }}>Der Pilot öffnet den Link ohne Anmeldung, trägt Flieger, Pilotendaten und W&amp;B ein, kann zwischenspeichern und sendet final ab. In der Flottenliste steht bis zur Freigabe ein Platzhalter. Der Link gilt 30 Tage.</p>
-            <div className="rb-field"><label>Notiz an den Piloten (optional, erscheint oben auf seiner Seite)</label>
+            <Field><label>Notiz an den Piloten (optional, erscheint oben auf seiner Seite)</label>
               <textarea className="rb-comment" rows={3} maxLength={NOTE_MAX} value={linkDlg.note} placeholder="z. B. Bitte die DR 400 eintragen, Wägebericht vom März."
-                onChange={(e) => setLinkDlg({ ...linkDlg, note: e.target.value })} /></div>
-            {linkDlg.error && <div className="rb-empty2" style={{ color: RED }}>{linkDlg.error}</div>}
+                onChange={(e) => setLinkDlg({ ...linkDlg, note: e.target.value })} /></Field>
+            {linkDlg.error && <div className="rb-empty2" style={{ color: ink(RED) }}>{linkDlg.error}</div>}
           </> : <>
             <p className="rb-hint" style={{ marginTop: 0 }}>Diesen Link an den Piloten schicken. Du findest ihn jederzeit wieder am Platzhalter in der Flottenliste (<Link2 size={11} />).</p>
             <input className="rb-link-out" readOnly value={linkDlg.link} onFocus={(e) => e.target.select()} />
@@ -3405,7 +3435,7 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
     {confirmReset && (
       <Modal onClose={() => setConfirmReset(false)} title="Wirklich alles zurücksetzen?" accent={RED}>
         <div className="rb-form">
-          <div className="rb-empty2" style={{ color: RED, borderColor: RED + "55" }}>
+          <div className="rb-empty2" style={{ color: ink(RED), borderColor: RED + "55" }}>
             <AlertTriangle size={15} /> Diese Aktion kann nicht rückgängig gemacht werden.
           </div>
           <p className="rb-hint" style={{ marginTop: 0 }}>Folgendes wird unwiderruflich gelöscht:</p>
@@ -3432,7 +3462,7 @@ function FleetModal({ fleet, pilotRequests = [], cfg, perm, isAdmin, onSaveConfi
             <li>Löscht alle <b>Buchungen</b> ({totalBookings}), <b>Sperrzeiten</b>, das <b>Flugprotokoll</b> und setzt die <b>Statistik</b> ({totalFlights} Flüge / {totalGuests} Gäste) auf 0.</li>
           </ol>
           <p className="rb-hint">Flieger, W&amp;B und Titel/Untertitel bleiben erhalten. Damit sind nach dem Event keine Gästedaten mehr gespeichert (DSGVO).</p>
-          {eodExported && <div className="rb-empty2" style={{ color: STATUS.frei.color, borderColor: STATUS.frei.color + "55" }}><Check size={14} /> Export ausgelöst – prüfe deinen Downloads-Ordner, dann abschließen.</div>}
+          {eodExported && <div className="rb-empty2" style={{ color: ink(STATUS.frei.color), borderColor: STATUS.frei.color + "55" }}><Check size={14} /> Export ausgelöst – prüfe deinen Downloads-Ordner, dann abschließen.</div>}
         </div>
         <div className="rb-modal-foot">
           <button className="rb-secondary" onClick={() => setConfirmEod(false)}>Abbrechen</button>
@@ -3474,16 +3504,16 @@ function FleetTimes({ fleet, onApply }) {
     <div className="rb-fleet-times">
       <div className="rb-section-h" style={{ marginTop: 0 }}><Clock size={14} /> Für alle Flieger</div>
       <div className="rb-split" style={{ alignItems: "flex-end" }}>
-        <div className="rb-field"><label>Umlaufzeit / Slot (min)</label>
-          <input type="number" min="5" max="600" value={cycle} onChange={(e) => { setCycle(e.target.value); setDone(false); }} /></div>
-        <div className="rb-field"><label>Geplante Flugdauer (min)</label>
-          <input type="number" min="1" value={flight} style={err ? { borderColor: RED } : undefined} onChange={(e) => { setFlight(e.target.value); setDone(false); }} /></div>
+        <Field><label>Umlaufzeit / Slot (min)</label>
+          <input type="number" min="5" max="600" value={cycle} onChange={(e) => { setCycle(e.target.value); setDone(false); }} /></Field>
+        <Field><label>Geplante Flugdauer (min)</label>
+          <input type="number" min="1" value={flight} style={err ? { borderColor: RED } : undefined} onChange={(e) => { setFlight(e.target.value); setDone(false); }} /></Field>
         <div className="rb-field" style={{ flex: "0 0 auto" }}>
           <button className="rb-secondary" disabled={!!err || same} title={err || (same ? "Alle Flieger haben schon diese Werte" : "")} onClick={apply}><Check size={15} /> Auf alle anwenden</button>
         </div>
       </div>
-      {err ? <p className="rb-hint" style={{ color: RED, margin: "2px 0 0" }}>{err}</p>
-        : done && same ? <p className="rb-hint" style={{ color: STATUS.frei.color, margin: "2px 0 0" }}><Check size={12} /> Für alle Flieger übernommen.</p>
+      {err ? <p className="rb-hint" style={{ color: ink(RED), margin: "2px 0 0" }}>{err}</p>
+        : done && same ? <p className="rb-hint" style={{ color: ink(STATUS.frei.color), margin: "2px 0 0" }}><Check size={12} /> Für alle Flieger übernommen.</p>
         : <p className="rb-hint" style={{ margin: "2px 0 0" }}>Die Flugdauer muss kleiner als die Umlaufzeit sein. Einzelne Flieger danach bei Bedarf im Flieger anpassen.</p>}
     </div>
   );
@@ -3512,14 +3542,14 @@ function CrewModal({ fleet, crew, readOnly, onClose }) {
   };
   return (
     <Modal onClose={onClose} title={`Groundcrew · ${cs.filter((c) => !c.busy).length} frei`} accent={ROLE_META.groundcrew ? ROLE_META.groundcrew.color : undefined}>
-      <div className="rb-field">
+      <Field>
         <label>Auftrag beim Anstupsen</label>
         <select value={acId} onChange={(e) => setAcId(e.target.value)}>
           {ready.map((a) => <option key={a.id} value={a.id}>Gäste für {a.reg} holen ({a.backlog.length} wartend)</option>)}
           <option value="">Nur „bitte beim Dispatch melden“</option>
         </select>
         <span className="rb-hint" style={{ margin: 0 }}>Text: „{nudgeText(target)}“</span>
-      </div>
+      </Field>
       {cs.length === 0 && <div className="rb-empty2">Gerade ist niemand von der Groundcrew verbunden.</div>}
       <div className="rb-guest-list">
         {cs.map((c) => (
@@ -3529,9 +3559,9 @@ function CrewModal({ fleet, crew, readOnly, onClose }) {
               <em className="rb-guest-grp"> · {c.busy ? `Briefing ${c.busy.reg}${c.busy.since ? ` seit ${fmtHM(c.busy.since)}` : ""}` : "frei"}</em>
             </span>
             {sent[c.id] === "ok"
-              ? <span className="rb-hint" style={{ margin: 0, color: STATUS.frei.color }}><Check size={13} /> gesendet</span>
+              ? <span className="rb-hint" style={{ margin: 0, color: ink(STATUS.frei.color) }}><Check size={13} /> gesendet</span>
               : <button className="rb-mini go" disabled={busyId === c.id || readOnly} title={readOnly ? "In der Vorschau sind Aktionen gesperrt" : ""} onClick={() => nudge(c)}><Send size={13} /> Anstupsen</button>}
-            {sent[c.id] && sent[c.id] !== "ok" && <span className="rb-hint" style={{ margin: 0, color: RED, flexBasis: "100%" }}>{sent[c.id]}</span>}
+            {sent[c.id] && sent[c.id] !== "ok" && <span className="rb-hint" style={{ margin: 0, color: ink(RED), flexBasis: "100%" }}>{sent[c.id]}</span>}
           </div>
         ))}
       </div>
@@ -3654,7 +3684,7 @@ function PilotReviewHead({ req, errors }) {
         {req.note && <span> · Deine Notiz: „{req.note}“</span>}</div>
       {c && <div className="rb-hint" style={{ margin: 0 }}>Leer + Pilot + Kraftstoff {Math.round(c.emptyLoad.w)} kg, CG {cgTxt(c.emptyLoad)}{c.full ? ` · voll besetzt (je 80 kg) ${Math.round(c.full.w)} kg${c.full.overweight ? " (über MTOW)" : ""}, CG ${cgTxt(c.full)}` : ""}</div>}
       <div className="rb-hint" style={{ margin: 0 }}>Umlaufzeit, Flugdauer und Farbe legst du hier fest. Korrekturen werden mit der Freigabe übernommen.</div>
-      {errors && errors.length > 0 && <div className="rb-empty2" style={{ color: RED, textAlign: "left" }}>{errors.map((e) => <div key={e}>{e}</div>)}</div>}
+      {errors && errors.length > 0 && <div className="rb-empty2" style={{ color: ink(RED), textAlign: "left" }}>{errors.map((e) => <div key={e}>{e}</div>)}</div>}
     </div>
   );
 }
@@ -3684,14 +3714,14 @@ function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footL
       <div className="rb-form">
         {top}
         <div className="rb-split">
-          <div className="rb-field"><label>Kennzeichen</label><input value={d.reg || ""} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></div>
-          <div className="rb-field"><label>Typ</label><input value={d.type || ""} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></div>
+          <Field><label>Kennzeichen</label><input value={d.reg || ""} disabled={readOnly} onChange={(e) => set("reg", e.target.value)} /></Field>
+          <Field><label>Typ</label><input value={d.type || ""} disabled={readOnly} onChange={(e) => set("type", e.target.value)} /></Field>
         </div>
         <div className="rb-split">
-          <div className="rb-field"><label>Pilot (Name)</label><input value={d.pilotName || ""} disabled={readOnly} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></div>
-          <div className="rb-field"><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} disabled={readOnly} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></div>
+          <Field><label>Pilot (Name)</label><input value={d.pilotName || ""} disabled={readOnly} onChange={(e) => set("pilotName", e.target.value)} placeholder="z. B. Max Mustermann" /></Field>
+          <Field><label>Pilot Rufnummer</label><input value={d.pilotPhone || ""} disabled={readOnly} onChange={(e) => set("pilotPhone", e.target.value)} placeholder="z. B. 0170 1234567" /></Field>
         </div>
-        <div className="rb-field">
+        <Field>
           <label>Farbe (Abstellplatz / Briefing-Treffpunkt)</label>
           <div className="rb-color-pick">
             <button type="button" className={"rb-color-opt" + (!AIRCRAFT_COLORS[d.color] ? " on" : "")} disabled={readOnly} onClick={() => set("color", "")}>keine</button>
@@ -3701,18 +3731,18 @@ function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footL
               </button>
             ))}
           </div>
-        </div>
+        </Field>
         <div className="rb-split" style={{ maxWidth: 460 }}>
-          <div className="rb-field">
+          <Field>
             <label>Umlaufzeit / Slot (min)</label>
             <input type="number" min="5" value={d.cycleMin ?? 40} disabled={readOnly} onChange={(e) => set("cycleMin", e.target.value)} />
-          </div>
-          <div className="rb-field">
+          </Field>
+          <Field>
             <label>Geplante Flugdauer (min)</label>
             <input type="number" min="1" value={d.flightMin ?? flightMinOf(d)} disabled={readOnly} style={timesErr ? { borderColor: RED } : undefined} onChange={(e) => set("flightMin", e.target.value)} />
-          </div>
+          </Field>
         </div>
-        {timesErr ? <p className="rb-hint" style={{ color: RED, marginTop: -4 }}>{timesErr}</p>
+        {timesErr ? <p className="rb-hint" style={{ color: ink(RED), marginTop: -4 }}>{timesErr}</p>
           : <p className="rb-hint" style={{ marginTop: -4 }}>Flugdauer = Vorgabe bei der Buchung (dort änderbar). Muss kleiner als die Umlaufzeit sein.</p>}
         <div className="rb-section-h"><Scale size={14} /> Massen & Hebelarme <em>(Arm in {unit})</em></div>
         <div className="rb-grid3">
@@ -3729,14 +3759,14 @@ function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footL
           <Num label="Sprit-Arm" v={d.wb.fuelArm} set={(v) => setW("fuelArm", v)} step="0.01" disabled={readOnly} />
           <div />
         </div>
-        <p className="rb-hint" style={{ margin: "2px 0 0" }}>Freie Zuladung für Gäste: <b style={{ color: useful > 0 ? STATUS.frei.color : RED }}>~{useful} kg</b></p>
+        <p className="rb-hint" style={{ margin: "2px 0 0" }}>Freie Zuladung für Gäste: <b style={{ color: ink(useful > 0 ? STATUS.frei.color : RED) }}>~{useful} kg</b></p>
         <div className="rb-section-h"><Users size={14} /> Gastsitze</div>
         <div className="rb-seats-edit">
           {d.wb.seats.map((s, i) => (
             <div key={s.id || i} className="rb-seat-edit">
-              <input className="rb-seat-name" value={s.name || ""} disabled={readOnly} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
-              <input className="rb-seat-arm" type="number" step="0.01" value={s.arm ?? ""} disabled={readOnly} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
-              <button className="rb-mini danger" disabled={readOnly || d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
+              <input className="rb-seat-name" aria-label={`Name Sitz ${i + 1}`} value={s.name || ""} disabled={readOnly} onChange={(e) => setSeat(i, "name", e.target.value)} placeholder="Sitzname" />
+              <input className="rb-seat-arm" aria-label={`Hebelarm Sitz ${i + 1}`} type="number" step="0.01" value={s.arm ?? ""} disabled={readOnly} onChange={(e) => setSeat(i, "arm", e.target.value)} placeholder={`Arm (${unit})`} />
+              <button className="rb-mini danger" title="Sitz löschen" aria-label={`Sitz ${i + 1} löschen`} disabled={readOnly || d.wb.seats.length <= 1} onClick={() => delSeat(i)}><Trash2 size={14} /></button>
             </div>
           ))}
           <button className="rb-mini" disabled={readOnly} onClick={addSeat}><Plus size={14} /> Sitz</button>
@@ -3746,7 +3776,7 @@ function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footL
           <Num label={`CG vorne (${unit})`} v={d.wb.cgFwd} set={(v) => setW("cgFwd", v)} step="0.01" disabled={readOnly} />
           <Num label={`CG hinten (${unit})`} v={d.wb.cgAft} set={(v) => setW("cgAft", v)} step="0.01" disabled={readOnly} />
         </div>
-        {!ok && <p className="rb-hint" style={{ color: AMBER }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig.</p>}
+        {!ok && <p className="rb-hint" style={{ color: ink(AMBER) }}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> Werte unvollständig.</p>}
       </div>
       <div className="rb-modal-foot">
         {readOnly && !top && <span className="rb-hint" style={{ marginRight: "auto", alignSelf: "center" }}>Nur Admins können W&B-Werte ändern.</span>}
@@ -3759,11 +3789,11 @@ function WBEditor({ ac, readOnly, onCancel, onSave, title, saveLabel, top, footL
 }
 
 function Num({ label, v, set, step, disabled }) {
-  return (<div className="rb-field"><label>{label}</label><input type="number" step={step || "1"} value={v ?? ""} disabled={disabled} onChange={(e) => set(e.target.value)} /></div>);
+  return (<Field><label>{label}</label><input type="number" step={step || "1"} value={v ?? ""} disabled={disabled} onChange={(e) => set(e.target.value)} /></Field>);
 }
 function Unit({ v, set, disabled }) {
-  return (<div className="rb-field"><label>Einheit Arm</label>
-    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} disabled={disabled} onClick={() => set(u)}>{u}</button>)}</div></div>);
+  return (<Field><label>Einheit Arm</label>
+    <div className="rb-seg small">{["m", "mm", "in"].map((u) => <button key={u} className={u === v ? "on" : ""} disabled={disabled} onClick={() => set(u)}>{u}</button>)}</div></Field>);
 }
 
 /* ================================================================== */
@@ -3784,10 +3814,9 @@ class ErrorBoundary extends React.Component {
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="rb-root rb-login-bg">
-        <style>{CSS}</style>
+      <SkinPage className="rb-login-bg">
         <div className="rb-login-card" style={{ textAlign: "center" }}>
-          <AlertTriangle size={34} style={{ color: RED }} />
+          <AlertTriangle size={34} style={{ color: ink(RED) }} />
           <h2 style={{ fontFamily: "var(--font-head)", fontSize: 20, margin: "12px 0 6px", textTransform: "uppercase", letterSpacing: ".04em" }}>
             Die Oberfläche konnte nicht dargestellt werden
           </h2>
@@ -3805,7 +3834,7 @@ class ErrorBoundary extends React.Component {
             {String((this.state.error && this.state.error.message) || this.state.error)}
           </pre>
         </div>
-      </div>
+      </SkinPage>
     );
   }
 }
@@ -3814,12 +3843,109 @@ export default function RundflugBoard() {
   return <ErrorBoundary><Board /></ErrorBoundary>;
 }
 
-function Modal({ title, children, onClose, wide, accent }) {
-  useEffect(() => { const k = (e) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+/* Beschriftetes Feld: verknüpft das <label> mit dem ersten Eingabefeld, damit ein
+   Tipp auf die Beschriftung fokussiert und Screenreader das Feld benennen. Ohne
+   direktes Eingabefeld (z. B. Knopfreihe) wird daraus eine benannte Gruppe. */
+function Field({ style, children }) {
+  const id = useId();
+  const all = React.Children.toArray(children);
+  const label = all.find((c) => c.type === "label");
+  const control = all.find((c) => ["input", "select", "textarea"].includes(c.type));
+  const body = all.map((c) => {
+    if (c === label) return React.cloneElement(c, control ? { htmlFor: id } : { id });
+    return c === control ? React.cloneElement(c, { id }) : c;
+  });
+  const group = control ? {} : { role: "group", "aria-labelledby": id };
+  return <div className="rb-field" style={style} {...group}>{body}</div>;
+}
+
+/* Persönliches (Passwort, 2FA, Design, Abmelden) unter dem eigenen Namen: hält
+   die Kopfzeile kurz und „Abmelden“ weg von den Knöpfen für den Betrieb. */
+function AccountMenu({ username, roleMeta, preview, skin, actions, viewAs, onPassword, on2fa, onSkin, onLogout }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef(null), btn = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e) => { if (!wrap.current.contains(e.target)) setOpen(false); };
+    const key = (e) => { if (e.key === "Escape") { setOpen(false); btn.current.focus(); } };
+    document.addEventListener("pointerdown", down); document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", down); document.removeEventListener("keydown", key); };
+  }, [open]);
+  const run = (fn) => () => { setOpen(false); btn.current.focus(); fn(); };
   return (
-    <div className="rb-backdrop" onClick={onClose}>
-      <div className={"rb-modal" + (wide ? " wide" : "")} onClick={(e) => e.stopPropagation()}>
-        <div className="rb-modal-head" style={accent ? { borderColor: accent + "55" } : undefined}><h3>{title}</h3><button className="rb-icon-btn" onClick={onClose}><X size={20} /></button></div>
+    <div className="rb-account" ref={wrap}>
+      <button ref={btn} type="button" className="rb-role-chip" aria-expanded={open} aria-label={`Konto ${username} – Passwort, Design, Abmelden`} title="Konto"
+        style={{ color: ink(roleMeta.color), borderColor: roleMeta.color + "55" }} onClick={() => setOpen(!open)}>
+        <roleMeta.Icon size={15} /><span className="rb-account-name">{username}</span>{preview && <em className="rb-role-chip-as"> · als {roleMeta.label}</em>}<ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="rb-account-pop">
+          <div className="rb-menu-more">
+            <b>{username}</b>
+            {viewAs}
+            {actions.map((a) => <button key={a.label} type="button" onClick={run(a.run)}><a.Icon size={17} /> {a.label}</button>)}
+          </div>
+          <button type="button" onClick={run(onPassword)}><Key size={17} /> Passwort ändern</button>
+          <button type="button" onClick={run(on2fa)}><ShieldCheck size={17} /> Zwei-Faktor-Anmeldung</button>
+          <label className="rb-skins">
+            <span>Design</span>
+            <select value={skin} onChange={(e) => onSkin(e.target.value)}>
+              <option value="auto">Automatisch (wie das Gerät)</option>
+              {SKINS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+            </select>
+          </label>
+          <button type="button" className="sep" onClick={run(onLogout)}><LogOut size={17} /> Abmelden</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Offene Dialoge, oberster zuletzt: Escape und Tab gelten nur für den obersten. */
+const modalStack = [];
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+/* dirty: versehentliches Schließen (Escape, X, Tipp daneben) fragt erst nach. */
+function Modal({ title, children, onClose, wide, accent, dirty }) {
+  const titleId = useId();
+  const box = useRef(null);
+  const downOutside = useRef(false);
+  // Vor dem Einhängen merken – autoFocus im Dialog verschiebt den Fokus sofort.
+  const [opener] = useState(() => document.activeElement);
+  const close = () => { if (!dirty || confirm("Eingaben verwerfen?")) onClose(); };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const me = {};
+    modalStack.push(me);
+    if (!box.current.contains(document.activeElement)) box.current.focus();
+    const onKey = (e) => {
+      if (modalStack[modalStack.length - 1] !== me) return;
+      if (e.key === "Escape") { closeRef.current(); return; }
+      if (e.key !== "Tab" || !box.current) return;
+      const els = [...box.current.querySelectorAll(FOCUSABLE)].filter((el) => el.getClientRects().length);
+      if (!els.length) return;
+      const first = els[0], last = els[els.length - 1], cur = document.activeElement;
+      // Die Push-Nachricht liegt über allen Dialogen und behält ihren Fokus.
+      if (cur && cur.closest && cur.closest(".rb-push-overlay")) return;
+      const inside = box.current.contains(cur) && cur !== box.current;
+      if (e.shiftKey && (!inside || cur === first)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (!box.current.contains(cur) || cur === last)) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      modalStack.splice(modalStack.indexOf(me), 1);
+      if (opener && opener.isConnected && opener.focus) opener.focus();
+    };
+  }, []); // eslint-disable-line
+  return (
+    // Nur schließen, wenn der Klick auch außerhalb begann – sonst schließt das
+    // Markieren von Text, das neben dem Dialog endet.
+    <div className="rb-backdrop" onMouseDown={(e) => { downOutside.current = e.target === e.currentTarget; }}
+      onClick={(e) => { if (e.target === e.currentTarget && downOutside.current) close(); }}>
+      <div ref={box} className={"rb-modal" + (wide ? " wide" : "")} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+        <div className="rb-modal-head" style={accent ? { borderColor: accent + "55" } : undefined}><h3 id={titleId}>{title}</h3><button className="rb-icon-btn" aria-label="Schließen" onClick={close}><X size={20} /></button></div>
         <div className="rb-modal-scroll">{children}</div>
       </div>
     </div>
@@ -3831,9 +3957,9 @@ const CSS = `
 .rb-2fa-secret{font-family:var(--font-mono);font-size:16px;letter-spacing:.08em;text-align:center;padding:12px;border:1px dashed var(--line);border-radius:9px;background:var(--bg);color:var(--txt);word-break:break-all;user-select:all;}
 .rb-pwrules{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:2px;}
 .rb-pwrule{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--txt3);}
-.rb-pwrule.ok{color:#2DD46A;}
-.rb-disclaimer-btn{position:fixed;right:14px;bottom:48px;z-index:1;display:inline-flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-family:var(--font-mono);font-size:10.5px;color:var(--txt3);opacity:.6;cursor:pointer;}
-.rb-disclaimer-btn:hover,.rb-disclaimer-btn:focus-visible{opacity:1;color:var(--txt2);}
+.rb-pwrule.ok{color:var(--ink-green);}
+.rb-disclaimer-btn{position:fixed;right:14px;bottom:48px;z-index:1;min-height:24px;display:inline-flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-family:var(--font-mono);font-size:11px;color:var(--txt3);cursor:pointer;}
+.rb-disclaimer-btn:hover,.rb-disclaimer-btn:focus-visible{color:var(--txt2);}
 .rb-disclaimer-link{margin-top:6px;display:inline-flex;align-items:center;gap:4px;background:none;border:none;padding:0;font-family:var(--font-mono);font-size:11px;color:var(--txt3);cursor:pointer;text-decoration:underline;text-underline-offset:2px;}
 .rb-disclaimer p{font-size:13.5px;line-height:1.55;color:var(--txt2);margin:0 0 10px;}
 .rb-disclaimer h4{font-size:13px;margin:14px 0 4px;color:var(--txt);}
@@ -3846,7 +3972,7 @@ const CSS = `
 .rb-rights tr:last-child td{border-bottom:none;}
 .rb-rights-label{display:block;font-weight:700;color:var(--txt);}
 .rb-rights-hint{display:block;font-size:11.5px;color:var(--txt3);margin-top:2px;}
-.rb-rights-changed{color:#F5B544;font-style:normal;font-weight:600;font-size:11px;}
+.rb-rights-changed{color:var(--ink-amber);font-style:normal;font-weight:600;font-size:11px;}
 .rb-rights-cell{text-align:center;}
 .rb-rights-cell input{width:18px;height:18px;cursor:pointer;}
 .rb-color-dot{display:inline-block;flex:none;border-radius:50%;margin-right:7px;vertical-align:middle;position:relative;top:-2px;box-shadow:0 0 0 2px rgba(0,0,0,.35),0 0 0 3px rgba(255,255,255,.25);}
@@ -3861,15 +3987,15 @@ const CSS = `
 .rb-sms-log{display:flex;flex-direction:column;gap:6px;margin-top:8px;}
 .rb-sms-entry{border-top:1px dashed var(--line);padding-top:6px;}
 .rb-sms-entry-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--txt2);}
-.rb-sms-tag{font-size:10.5px;font-weight:800;border-radius:5px;padding:1px 7px;border:1px solid;text-transform:uppercase;letter-spacing:.03em;}
-.rb-sms-tag.test{color:#F5B544;border-color:rgba(245,181,68,.5);background:rgba(245,181,68,.1);}
-.rb-sms-tag.sent{color:#2DD46A;border-color:rgba(45,212,106,.5);background:rgba(45,212,106,.1);}
-.rb-sms-tag.pending{color:#22D3EE;border-color:rgba(34,211,238,.5);}
-.rb-sms-tag.error{color:#F0506E;border-color:rgba(240,80,110,.5);background:rgba(240,80,110,.1);}
+.rb-sms-tag{font-size:11px;font-weight:800;border-radius:5px;padding:1px 7px;border:1px solid;text-transform:uppercase;letter-spacing:.03em;}
+.rb-sms-tag.test{color:var(--ink-amber);border-color:rgba(245,181,68,.5);background:rgba(245,181,68,.1);}
+.rb-sms-tag.sent{color:var(--ink-green);border-color:rgba(45,212,106,.5);background:rgba(45,212,106,.1);}
+.rb-sms-tag.pending{color:var(--ink-cyan);border-color:rgba(34,211,238,.5);}
+.rb-sms-tag.error{color:var(--ink-red);border-color:rgba(240,80,110,.5);background:rgba(240,80,110,.1);}
 .rb-sms-text{font-size:12.5px;color:var(--txt);margin-top:3px;white-space:pre-wrap;word-break:break-word;}
-.rb-sms-err{font-size:11.5px;color:#F0506E;margin-top:2px;}
+.rb-sms-err{font-size:11.5px;color:var(--ink-red);margin-top:2px;}
 .rb-sms-chip{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:700;color:var(--txt2);}
-.rb-sms-chip.test{color:#F5B544;} .rb-sms-chip.sent{color:#2DD46A;} .rb-sms-chip.error{color:#F0506E;}
+.rb-sms-chip.test{color:var(--ink-amber);} .rb-sms-chip.sent{color:var(--ink-green);} .rb-sms-chip.error{color:var(--ink-red);}
 .rb-sms-preview{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 11px;font-size:13px;white-space:pre-wrap;word-break:break-word;color:var(--txt);}
 .rb-sms-count{font-family:var(--font-mono);font-size:11.5px;margin-top:4px;}
 .rb-sms-ph{display:flex;gap:6px;flex-wrap:wrap;}
@@ -3881,11 +4007,11 @@ const CSS = `
 .rb-counter{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:var(--font-mono);white-space:nowrap;}
 .rb-counter b{color:var(--txt);font-weight:800;}
 .rb-counter-sep{opacity:.4;}
-.rb-rejected{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:10px;}
-.rb-rejected-x{margin-left:auto;background:transparent;border:none;color:#F0506E;cursor:pointer;display:inline-flex;padding:2px;}
-.rb-print-note{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:#2DD46A;background:rgba(45,212,106,.1);border:1px solid rgba(45,212,106,.35);border-radius:10px;}
-.rb-print-note .rb-rejected-x{color:#2DD46A;}
-.rb-icon-btn.rb-station-on{color:#22D3EE;border-color:#22D3EE;background:rgba(34,211,238,.12);}
+.rb-rejected{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:var(--ink-red);background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:10px;}
+.rb-rejected-x{margin-left:auto;background:transparent;border:none;color:var(--ink-red);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-width:32px;min-height:32px;margin-top:-6px;margin-bottom:-6px;}
+.rb-print-note{display:flex;align-items:center;gap:8px;margin:10px 20px 0;padding:9px 12px;font-size:13px;font-weight:600;color:var(--ink-green);background:rgba(45,212,106,.1);border:1px solid rgba(45,212,106,.35);border-radius:10px;}
+.rb-print-note .rb-rejected-x{color:var(--ink-green);}
+.rb-icon-btn.rb-station-on{color:var(--ink-cyan);border-color:#22D3EE;background:rgba(34,211,238,.12);}
 .rb-station{margin:10px 20px 0;padding:10px 14px;border-radius:11px;border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.08);font-size:13px;}
 .rb-station-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;}
 .rb-station-head .rb-mini{margin-left:auto;}
@@ -3894,7 +4020,7 @@ const CSS = `
 .rb-station-row b{color:var(--txt);}
 .rb-station-row .rb-mini{margin-left:auto;}
 .rb-slotfree{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-family:var(--font-mono);}
-.rb-slotfree-h{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;opacity:.7;}
+.rb-slotfree-h{text-transform:uppercase;letter-spacing:.04em;font-size:11px;}
 .rb-slotfree-e{white-space:nowrap;}
 .rb-slotfree b{color:var(--txt);font-weight:800;}
 .rb-slotfree em{color:var(--txt);font-style:normal;font-weight:700;}
@@ -3908,7 +4034,7 @@ const CSS = `
    dekorativ, damit Taps und Wischgesten die Dispatch-Buttons darunter erreichen
    und ein Long-Press auf dem Tablet keine Textauswahl öffnet. Auf der
    Anmeldeseite steht .rb-version im Fluss und bleibt bewusst markierbar. */
-.rb-version-fixed{position:fixed;right:18px;bottom:30px;opacity:.55;pointer-events:none;user-select:none;z-index:0;}
+.rb-version-fixed{position:fixed;right:18px;bottom:30px;pointer-events:none;user-select:none;z-index:0;}
 .rb-bookings{position:relative;flex:1;overflow:auto;padding:18px 20px;}
 .rb-bookings-inner{position:relative;z-index:1;max-width:1100px;margin:0 auto;}
 .rb-bookings-title{font-family:var(--font-head);text-transform:uppercase;letter-spacing:.05em;font-size:20px;margin:4px 0 14px;}
@@ -3930,8 +4056,8 @@ const CSS = `
 .rb-tl-scroll{overflow-x:auto;padding-bottom:6px;}
 .rb-tl{position:relative;display:flex;flex-direction:column;gap:10px;}
 .rb-tl-axis{position:relative;height:18px;border-bottom:1px solid var(--line);}
-.rb-tl-tick{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:10.5px;color:var(--txt2);white-space:nowrap;}
-.rb-tl-nowlbl{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:10px;font-weight:700;color:#F0506E;background:var(--bg,#0E1822);padding:0 3px;border-radius:4px;}
+.rb-tl-tick{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:11px;color:var(--txt2);white-space:nowrap;}
+.rb-tl-nowlbl{position:absolute;top:0;transform:translateX(-50%);font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--ink-red);background:var(--bg,#0E1822);padding:0 3px;border-radius:4px;}
 .rb-tl-lane{display:flex;align-items:stretch;}
 .rb-tl-head{position:sticky;left:0;z-index:3;flex:none;}
 .rb-tl-track{position:relative;flex:none;height:100px;margin-left:8px;background:color-mix(in srgb, var(--panel) 55%, transparent);border:1px solid var(--line);border-radius:12px;}
@@ -3946,8 +4072,8 @@ const CSS = `
 .rb-tl-card.tiny{padding:6px 4px;}
 .rb-tl-card .rb-booking-meta{flex-wrap:nowrap;align-items:center;gap:8px;}
 .rb-tl-card .rb-order-row{margin-left:auto;flex:none;gap:2px;}
-.rb-tl-card .rb-order-btn{width:22px;height:20px;min-height:0;padding:0;}
-.rb-tl-block{position:absolute;top:6px;height:88px;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:6px 8px;border-radius:13px;font-size:11.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.6);background:repeating-linear-gradient(135deg,rgba(240,80,110,.26) 0 8px,rgba(240,80,110,.10) 8px 16px),var(--panel);overflow:hidden;white-space:nowrap;z-index:2;}
+.rb-tl-card .rb-order-btn{width:24px;height:24px;min-height:0;padding:0;}
+.rb-tl-block{position:absolute;top:6px;height:88px;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:6px 8px;border-radius:13px;font-size:11.5px;font-weight:700;color:var(--ink-red);border:1px solid rgba(240,80,110,.6);background:repeating-linear-gradient(135deg,rgba(240,80,110,.26) 0 8px,rgba(240,80,110,.10) 8px 16px),var(--panel);overflow:hidden;white-space:nowrap;z-index:2;}
 .rb-tl-block .rb-tl-block-t{font-family:var(--font-mono);font-size:11.5px;}
 .rb-tl-block .rb-tl-block-r{font-weight:600;color:var(--txt);overflow:hidden;text-overflow:ellipsis;}
 .rb-tl-block.planned{border-style:dashed;}
@@ -3966,15 +4092,15 @@ const CSS = `
 .rb-drop{outline:2px dashed var(--accent, #22D3EE);outline-offset:2px;}
 .rb-booking-card:hover{filter:brightness(1.08);}
 .rb-booking-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
-.rb-booking-status{margin-left:auto;color:#04212a;font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 8px;text-transform:uppercase;letter-spacing:.03em;}
+.rb-booking-status{margin-left:auto;color:#04212a;font-size:11px;font-weight:800;border-radius:6px;padding:2px 8px;text-transform:uppercase;letter-spacing:.03em;}
 .rb-booking-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
 .rb-booking-meta span{display:inline-flex;align-items:center;gap:4px;}
 .rb-booking-ac{font-family:var(--font-mono);font-size:12px;color:var(--txt2);display:inline-flex;align-items:center;gap:5px;border-top:1px solid var(--line);padding-top:7px;}
 .rb-grp-comment{display:flex;align-items:flex-start;gap:6px;font-size:12.5px;color:var(--txt);background:rgba(245,181,68,.08);border:1px solid rgba(245,181,68,.3);border-radius:8px;padding:7px 10px;margin-top:8px;}
 .rb-grp-pilot{font-size:12.5px;color:var(--txt2);margin-top:6px;}
-.rb-grp-overdue{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:8px;padding:7px 10px;margin-top:8px;}
-.rb-overdue-badge{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:800;color:#F0506E;}
-.rb-overdue-pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#F0506E;background:rgba(240,80,110,.12);border:1px solid rgba(240,80,110,.4);border-radius:9px;padding:6px 11px;}
+.rb-grp-overdue{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--ink-red);background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.35);border-radius:8px;padding:7px 10px;margin-top:8px;}
+.rb-overdue-badge{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:800;color:var(--ink-red);}
+.rb-overdue-pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:var(--ink-red);background:rgba(240,80,110,.12);border:1px solid rgba(240,80,110,.4);border-radius:9px;padding:6px 11px;}
 .rb-cfg-block{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px 15px;margin-bottom:14px;}
 .rb-io-row{display:flex;gap:8px;flex-wrap:wrap;}
 .rb-reset-list{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--txt);line-height:1.6;}
@@ -3990,9 +4116,11 @@ const CSS = `
    schickte und das Board am Flugplatz von einer externen Verbindung abhängig
    machte - stehen jetzt System-Schriften in den drei Rollen. Wer die
    Originalschriften will, legt sie lokal ab und setzt sie hier vorn ein. */
-.rb-root.rb-light{--bg:#F2F5F8;--panel:#FFFFFF;--raised:#EBF0F5;--line:#D6DEE6;--txt:#16242F;--txt2:#566879;--txt3:#82919F;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.05),transparent 60%),var(--bg);}
+.rb-root.rb-light{--bg:#F2F5F8;--panel:#FFFFFF;--raised:#EBF0F5;--line:#D6DEE6;--txt:#16242F;--txt2:#495A69;--txt3:#52636F;
+  --ink-green:#0F6B32;--ink-cyan:#0A6375;--ink-blue:#1D4ED8;--ink-violet:#5B3FD6;--ink-amber:#7A4E00;--ink-red:#B81C3C;--ink-slate:#4B5B6E;--focus:#0A6375;background:radial-gradient(1200px 600px at 80% -10%,rgba(34,211,238,.05),transparent 60%),var(--bg);}
 .rb-root.rb-light .rb-login-card,.rb-root.rb-light .rb-modal{box-shadow:0 18px 50px rgba(20,40,60,.18);}
-.rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#8DA0B0;--txt3:#5E7384;
+.rb-root{--bg:#0C1116;--panel:#141C24;--raised:#1B2630;--line:#293643;--txt:#E9F0F5;--txt2:#9DAFBE;--txt3:#8296A6;
+  --ink-green:#2DD46A;--ink-cyan:#22D3EE;--ink-blue:#60A5FA;--ink-violet:#A598FF;--ink-amber:#F5B544;--ink-red:#FF7089;--ink-slate:#94A3B8;--focus:#22D3EE;
   /* Drei Schriftrollen statt vierzig einzelner Deklarationen. Die
      Originalnamen stehen vorn: liegen sie eines Tages lokal vor, greifen sie
      ohne weitere Änderung. --font-mono zählt fachlich - Kennzeichen, Uhr und
@@ -4004,6 +4132,18 @@ const CSS = `
   color:var(--txt);min-height:100vh;width:100%;-webkit-font-smoothing:antialiased;box-sizing:border-box;
   position:relative;isolation:isolate;}
 .rb-root *{box-sizing:border-box;}
+/* Native Teile (Uhr-Symbol im Zeitfeld, Auswahllisten) passend zum Design. */
+.rb-root{color-scheme:dark;}
+.rb-root.rb-light{color-scheme:light;}
+.rb-root ::placeholder{color:var(--txt3);opacity:1;}
+.rb-root a{color:var(--ink-cyan);}
+.rb-root a.rb-disclaimer-link{color:var(--txt3);}
+.rb-root button,.rb-root a,.rb-root label,.rb-root select{touch-action:manipulation;}
+/* Tastaturfokus überall sichtbar; innen liegend, wo die Kachel Überstehendes abschneidet. */
+.rb-root :focus-visible{outline:3px solid var(--focus);outline-offset:2px;}
+.rb-root .rb-strip-body:focus-visible{outline-offset:-4px;border-radius:12px;}
+.rb-root .rb-action:focus-visible{outline-color:#0A1015;outline-offset:-5px;}
+.rb-root .rb-modal:focus{outline:none;}
 /* Vereinslogo als großes, blasses Wasserzeichen: z-index -1 im eigenen
    Stapelkontext von .rb-root - über dem Hintergrund, unter allen Inhalten. */
 .rb-watermark{position:fixed;inset:0;z-index:-1;pointer-events:none;background-repeat:no-repeat;background-position:center 55%;background-size:min(78vmin,820px);opacity:.07;}
@@ -4013,9 +4153,9 @@ const CSS = `
 .rb-login-card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:36px 32px;box-shadow:0 24px 70px rgba(0,0,0,.5);}
 .rb-login-brand{display:flex;flex-direction:column;align-items:center;margin-bottom:28px;text-align:center;}
 .rb-login-form{display:flex;flex-direction:column;gap:14px;}
-.rb-login-error{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#F0506E;background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.3);border-radius:8px;padding:9px 11px;}
+.rb-login-error{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-red);background:rgba(240,80,110,.1);border:1px solid rgba(240,80,110,.3);border-radius:8px;padding:9px 11px;}
 .rb-header{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:16px 22px;border-bottom:1px solid var(--line);
-  background:linear-gradient(180deg,var(--panel),rgba(20,28,36,.6));position:sticky;top:0;z-index:20;backdrop-filter:blur(8px);}
+  background:color-mix(in srgb,var(--panel) 88%,transparent);position:sticky;top:0;z-index:20;backdrop-filter:blur(8px);}
 .rb-brand{display:flex;align-items:center;gap:12px;}
 .rb-brand-mark{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#22D3EE,#3B82F6);color:#06202b;box-shadow:0 4px 14px rgba(34,211,238,.3);}
 .rb-brand h1{font-family:var(--font-head);font-weight:700;font-size:21px;letter-spacing:.04em;margin:0;text-transform:uppercase;}
@@ -4031,10 +4171,10 @@ const CSS = `
 .rb-clock-lt{font-size:11px;font-weight:600;color:var(--txt2);letter-spacing:.05em;font-style:normal;text-transform:uppercase;}
 .rb-conn-wrap{position:relative;display:inline-flex;}
 .rb-grp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;}
-.rb-takeoff-hold{flex-basis:100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#F0506E;background:rgba(240,80,110,.08);border:1px solid rgba(240,80,110,.35);border-radius:9px;padding:7px 10px;font-size:13px;}
+.rb-takeoff-hold{flex-basis:100%;display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--ink-red);background:rgba(240,80,110,.08);border:1px solid rgba(240,80,110,.35);border-radius:9px;padding:7px 10px;font-size:13px;}
 .rb-crew-btn{position:relative;}
-.rb-crew-btn.alert{color:#F5A524;box-shadow:0 0 0 2px rgba(245,165,36,.55);}
-.rb-crew-count{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:#2FBF71;color:#06121c;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px;}
+.rb-crew-btn.alert{color:var(--ink-amber);box-shadow:0 0 0 2px rgba(245,165,36,.55);}
+.rb-crew-count{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:#2FBF71;color:#06121c;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px;}
 .rb-crew-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:9px 11px;}
 .rb-crew-row .rb-guest-name{flex:1;}
 .rb-crew-dot{width:9px;height:9px;border-radius:50%;background:#2FBF71;flex:none;}
@@ -4050,29 +4190,40 @@ const CSS = `
 .rb-print-opt{display:flex;gap:10px;align-items:flex-start;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:11px;padding:11px 12px;color:var(--txt);cursor:pointer;font:inherit;}
 .rb-print-opt.sel{border-color:#2FBF71;box-shadow:0 0 0 1px #2FBF71 inset;}
 .rb-presence-pop{position:absolute;top:calc(100% + 7px);right:0;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 11px;min-width:185px;box-shadow:0 14px 38px rgba(0,0,0,.45);display:none;z-index:60;}
-.rb-conn-wrap:hover .rb-presence-pop{display:block;}
+.rb-conn-wrap:hover .rb-presence-pop,.rb-conn-wrap:focus .rb-presence-pop{display:block;}
 .rb-presence-h{font-size:11px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;}
 .rb-presence-row{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:3px 0;white-space:nowrap;}
 .rb-conn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);}
 .rb-conn-lbl{letter-spacing:.02em;}
-.rb-viewas{width:auto;padding:7px 10px;font-size:12.5px;border-radius:9px;}
+.rb-root .rb-viewas{width:auto;padding:7px 10px;font-size:12.5px;border-radius:9px;}
 .rb-actions .rb-viewas{width:auto;flex:none;max-width:220px;}
 .rb-role-chip-as{font-style:normal;font-weight:600;opacity:.85;}
 .rb-preview-band{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 16px 0;padding:9px 14px;border-radius:11px;background:rgba(167,139,250,.12);border:1px solid rgba(167,139,250,.45);color:var(--txt);font-size:13.5px;}
 .rb-preview-band .rb-mini{margin-left:auto;}
-.rb-role-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);}
-@media (max-width:760px){ .rb-conn-lbl{display:none;} .rb-role-chip{display:none;} }
-.rb-icon-btn{background:var(--raised);border:1px solid var(--line);color:var(--txt2);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;cursor:pointer;transition:.15s;}
+.rb-role-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;border:1px solid;border-radius:9px;padding:8px 11px;font-family:var(--font-mono);background:var(--raised);min-height:42px;cursor:pointer;}
+.rb-account{position:relative;display:inline-flex;}
+.rb-account-name{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rb-account-pop{position:absolute;top:calc(100% + 7px);right:0;z-index:60;min-width:230px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 14px 38px rgba(0,0,0,.35);display:flex;flex-direction:column;}
+.rb-account-pop button{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border:none;border-radius:8px;background:transparent;color:var(--txt);font:600 14px var(--font-ui);text-align:left;cursor:pointer;}
+.rb-account-pop button:hover{background:var(--raised);}
+.rb-skins{display:flex;flex-direction:column;gap:5px;border-top:1px solid var(--line);margin-top:4px;padding:10px 12px 8px;}
+.rb-menu-more{display:none;}
+.rb-skins>span{font-size:12px;font-weight:600;color:var(--txt2);}
+.rb-account-pop button.sep{margin-top:6px;position:relative;}
+.rb-account-pop button.sep::before{content:"";position:absolute;left:6px;right:6px;top:-4px;border-top:1px solid var(--line);}
+/* „offline“ bleibt immer ausgeschrieben, „verbunden“ zeigt auf Tablets das Symbol. */
+@media (max-width:1400px){ .rb-conn-lbl.ok,.rb-clock-lt{display:none;} }
+.rb-icon-btn{background:var(--raised);border:1px solid var(--line);color:var(--txt2);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;cursor:pointer;transition:filter .15s,box-shadow .15s;}
 .rb-icon-btn:hover{color:var(--txt);border-color:var(--txt3);}
-.rb-primary{display:flex;align-items:center;gap:8px;font-family:var(--font-head);font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:14px;color:#06202b;cursor:pointer;background:linear-gradient(145deg,#2DD46A,#22C55E);border:none;border-radius:11px;padding:0 18px;height:42px;box-shadow:0 4px 14px rgba(45,212,106,.28);transition:.15s;}
+.rb-primary{display:flex;align-items:center;gap:8px;font-family:var(--font-head);font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:14px;color:#06202b;cursor:pointer;background:linear-gradient(145deg,#2DD46A,#22C55E);border:none;border-radius:11px;padding:0 18px;height:42px;box-shadow:0 4px 14px rgba(45,212,106,.28);transition:filter .15s,box-shadow .15s;}
 .rb-primary:hover{filter:brightness(1.08);}
 .rb-grid{display:grid;gap:14px;padding:18px 22px;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));}
-.rb-strip{display:flex;border:1px solid;border-radius:14px;overflow:hidden;min-height:150px;transition:.15s;}
+.rb-strip{display:flex;border:1px solid;border-radius:14px;overflow:hidden;min-height:150px;transition:filter .15s,box-shadow .15s;}
 .rb-bay{width:8px;flex:0 0 8px;}
 .rb-strip-body{flex:1;text-align:left;background:transparent;border:none;color:inherit;cursor:pointer;padding:13px 15px;display:flex;flex-direction:column;gap:9px;min-width:0;}
 .rb-strip-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
 .rb-reg-wrap{display:flex;flex-direction:column;min-width:0;}
-.rb-reg{font-family:var(--font-head);font-weight:700;font-size:25px;letter-spacing:.06em;line-height:1;}
+.rb-reg{font-family:var(--font-head);font-weight:700;font-size:25px;letter-spacing:.06em;line-height:1;white-space:nowrap;}
 .rb-type{font-size:12px;color:var(--txt2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rb-ex{color:var(--txt3);font-style:normal;}
 .rb-status-pill{font-family:var(--font-head);font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#0A1015;padding:5px 10px;border-radius:7px;white-space:nowrap;flex:0 0 auto;}
@@ -4086,12 +4237,12 @@ const CSS = `
 .rb-root textarea{resize:vertical;line-height:1.4;}
 .rb-push-overlay{position:fixed;inset:0;z-index:1000;background:rgba(5,10,15,.72);display:flex;align-items:center;justify-content:center;padding:16px;}
 .rb-push-card{width:min(520px,100%);background:var(--panel);color:var(--txt);border:2px solid #22D3EE;border-radius:16px;padding:20px 22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);}
-.rb-push-head{display:flex;align-items:center;gap:9px;font-family:var(--font-head);font-size:17px;font-weight:700;color:#22D3EE;}
+.rb-push-head{display:flex;align-items:center;gap:9px;font-family:var(--font-head);font-size:17px;font-weight:700;color:var(--ink-cyan);}
 .rb-push-head em{margin-left:auto;font-style:normal;font-family:var(--font-mono);font-size:13px;color:var(--txt2);}
 .rb-push-text{font-size:19px;line-height:1.45;margin:0;white-space:pre-wrap;word-break:break-word;}
 .rb-msg-recalled{opacity:.7;}
 .rb-msg-recalled .rb-msg-text{text-decoration:line-through;}
-.rb-msg-recall-note{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:#F0506E;}
+.rb-msg-recall-note{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--ink-red);}
 .rb-msg-recall{align-self:flex-start;}
 .rb-msg-row{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;}
 .rb-msg-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--txt2);}
@@ -4100,7 +4251,7 @@ const CSS = `
 .rb-msg-text{margin:0;font-size:14px;white-space:pre-wrap;word-break:break-word;}
 .rb-msg-who{display:flex;gap:6px;flex-wrap:wrap;}
 .rb-msg-ok,.rb-msg-open{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;border:1px solid;}
-.rb-msg-ok{color:#2DD46A;border-color:rgba(45,212,106,.45);}
+.rb-msg-ok{color:var(--ink-green);border-color:rgba(45,212,106,.45);}
 .rb-msg-open{color:var(--txt2);border-color:var(--line);}
 .rb-guest-links{margin-top:12px;display:flex;flex-direction:column;gap:8px;}
 .rb-guest-links-head{font-weight:700;font-size:13px;}
@@ -4108,23 +4259,23 @@ const CSS = `
 .rb-guest-link-fields{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
 .rb-guest-link-fields input{width:100%;box-sizing:border-box;}
 .rb-guest-link-btns{display:flex;flex-direction:column;gap:4px;}
-.rb-guest-link-err{font-size:12px;color:#F87171;}
+.rb-guest-link-err{font-size:12px;color:var(--ink-red);}
 .rb-guest-links-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
 .rb-guest-status-box{display:flex;gap:14px;align-items:flex-start;margin-top:8px;flex-wrap:wrap;}
 .rb-guest-qr{width:104px;height:104px;flex:0 0 104px;background:#fff;border-radius:8px;padding:4px;}
 .rb-guest-qr svg{width:100%;height:100%;display:block;}
 .rb-guest-status-info{flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;}
-.rb-guest-status-info a{font-family:var(--font-mono);font-size:13px;color:#22D3EE;word-break:break-all;}
+.rb-guest-status-info a{font-family:var(--font-mono);font-size:13px;color:var(--ink-cyan);word-break:break-all;}
 .rb-backlog-tag{font-size:11px;font-weight:600;border:1px solid;border-radius:6px;padding:3px 8px;}
-.rb-backlog-info{display:inline-flex;align-items:center;color:#F5B544;margin-left:4px;vertical-align:middle;cursor:help;}
-.rb-ac-backlog-info{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#F5B544;}
-.rb-backlog-hint{color:#F5B544;border-color:rgba(245,181,68,.4);margin:0 0 10px;}
+.rb-backlog-info{display:inline-flex;align-items:center;color:var(--ink-amber);margin-left:4px;vertical-align:middle;cursor:help;}
+.rb-ac-backlog-info{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:var(--ink-amber);}
+.rb-backlog-hint{color:var(--ink-amber);border-color:rgba(245,181,68,.4);margin:0 0 10px;}
 .rb-backlog-warn-field input{width:90px;}
 .rb-slot{display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 8px;}
-.rb-slot em{font-style:normal;opacity:.75;}
+.rb-slot em{font-style:normal;font-weight:500;}
 .rb-ac-slot{display:inline-flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;font-weight:700;}
-.rb-blocktag{display:inline-flex;align-items:center;gap:3px;font-family:var(--font-mono);font-size:10.5px;font-weight:700;color:#F0506E;border:1px solid rgba(240,80,110,.4);border-radius:6px;padding:3px 7px;}
-.rb-free-seats{display:inline-flex;align-items:center;gap:3px;font-family:var(--font-mono);font-size:10.5px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;margin-top:4px;}
+.rb-blocktag{display:inline-flex;align-items:center;gap:3px;font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--ink-red);border:1px solid rgba(240,80,110,.4);border-radius:6px;padding:3px 7px;}
+.rb-free-seats{display:inline-flex;align-items:center;gap:3px;font-family:var(--font-mono);font-size:11px;font-weight:700;border:1px solid;border-radius:6px;padding:3px 7px;margin-top:4px;}
 .rb-blockform{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px;}
 .rb-quick-sep{color:var(--txt3);margin:0 1px;}
 .rb-blockform input[type=time]{width:auto;flex:0 0 auto;}
@@ -4134,13 +4285,13 @@ const CSS = `
 .rb-quick-custom input{width:64px;flex:0 0 auto;}
 .rb-reason-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;}
 .rb-chip{background:var(--raised);border:1px solid var(--line);color:var(--txt2);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer;}
-.rb-chip.on{color:#F0506E;border-color:rgba(240,80,110,.6);background:rgba(240,80,110,.12);}
+.rb-chip.on{color:var(--ink-red);border-color:rgba(240,80,110,.6);background:rgba(240,80,110,.12);}
 .rb-reason-hint{font-size:11.5px;color:var(--txt3);}
 .rb-block-why{font-style:normal;font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .rb-block-now{display:flex;align-items:center;gap:6px;font-weight:700;}
 .rb-dash{color:var(--txt3);}
 .rb-open-hint{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:11px;color:var(--txt3);}
-.rb-action{flex:0 0 116px;border:none;cursor:pointer;color:#0A1015;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-family:var(--font-head);font-weight:700;font-size:13px;letter-spacing:.05em;text-transform:uppercase;transition:.12s;}
+.rb-action{flex:0 0 116px;border:none;cursor:pointer;color:#0A1015;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-family:var(--font-head);font-weight:700;font-size:13px;letter-spacing:.05em;text-transform:uppercase;transition:filter .12s,box-shadow .12s;}
 .rb-action:hover{filter:brightness(1.1);}.rb-action:active{filter:brightness(.92);}
 .rb-action span{padding:0 6px;text-align:center;line-height:1.1;}
 .rb-legend{padding:10px 22px 26px;font-size:12.5px;color:var(--txt2);line-height:1.5;}
@@ -4155,12 +4306,12 @@ const CSS = `
 .rb-form{display:flex;flex-direction:column;gap:15px;}
 .rb-field{display:flex;flex-direction:column;gap:7px;}
 .rb-field>label{font-size:12px;font-weight:600;color:var(--txt2);letter-spacing:.03em;text-transform:uppercase;}
-.rb-root input,.rb-root select,.rb-root textarea{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;outline:none;transition:.15s;width:100%;}
-.rb-root input:focus,.rb-root select:focus,.rb-root textarea:focus{border-color:#22D3EE;box-shadow:0 0 0 3px rgba(34,211,238,.15);}
+.rb-root input,.rb-root select,.rb-root textarea{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:15px;font-family:inherit;transition:filter .15s,box-shadow .15s;width:100%;}
+.rb-root input:focus,.rb-root select:focus,.rb-root textarea:focus{outline:none;border-color:var(--focus);box-shadow:0 0 0 2px var(--focus);}
 .rb-hint{font-size:11.5px;color:var(--txt3);line-height:1.5;margin:2px 0 0;}
 .rb-seg{display:flex;gap:8px;}
 .rb-seg.small button{padding:9px;font-size:13px;}
-.rb-seg button{flex:1;background:var(--bg);border:1px solid var(--line);color:var(--txt2);border-radius:9px;padding:11px;font-size:16px;font-weight:700;font-family:var(--font-mono);cursor:pointer;transition:.12s;}
+.rb-seg button{flex:1;background:var(--bg);border:1px solid var(--line);color:var(--txt2);border-radius:9px;padding:11px;font-size:16px;font-weight:700;font-family:var(--font-mono);cursor:pointer;transition:filter .12s,box-shadow .12s;}
 .rb-seg button.on{background:#22D3EE;border-color:#22D3EE;color:#06202b;}
 .rb-seg button:disabled{opacity:.4;cursor:not-allowed;}
 .rb-weights{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
@@ -4177,7 +4328,7 @@ const CSS = `
 .rb-split{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
 .rb-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;}
 .rb-ac-list{display:grid;grid-template-columns:1fr 1fr;gap:9px;}
-.rb-ac-opt{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 12px;text-align:left;cursor:pointer;transition:.12s;display:flex;flex-direction:column;gap:5px;color:inherit;position:relative;}
+.rb-ac-opt{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 12px;text-align:left;cursor:pointer;transition:filter .12s,box-shadow .12s;display:flex;flex-direction:column;gap:5px;color:inherit;position:relative;}
 .rb-ac-opt:hover{border-color:var(--txt3);}
 .rb-ac-opt.sel{border-color:#22D3EE;box-shadow:0 0 0 2px rgba(34,211,238,.25);background:rgba(34,211,238,.06);}
 .rb-ac-opt.top{border-color:#F5B544;box-shadow:0 0 0 1px rgba(245,181,68,.3);}
@@ -4188,30 +4339,30 @@ const CSS = `
 .rb-ac-wb{display:flex;flex-direction:column;gap:3px;margin-top:2px;}
 .rb-ac-wb span{display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--txt);}
 .rb-ac-wb em{color:var(--txt3);font-style:normal;}
-.rb-ac-busy{font-size:10.5px;color:var(--txt3);font-style:italic;}
-.rb-ac-full-badge{font-size:10px;font-weight:700;color:#2DD46A;background:rgba(45,212,106,.12);border:1px solid rgba(45,212,106,.3);border-radius:5px;padding:2px 6px;align-self:flex-start;}
-.rb-recommend-badge{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;color:#F5B544;background:rgba(245,181,68,.12);border:1px solid rgba(245,181,68,.35);border-radius:5px;padding:2px 6px;margin-bottom:2px;align-self:flex-start;}
+.rb-ac-busy{font-size:11px;color:var(--txt3);font-style:italic;}
+.rb-ac-full-badge{font-size:11px;font-weight:700;color:var(--ink-green);background:rgba(45,212,106,.12);border:1px solid rgba(45,212,106,.3);border-radius:5px;padding:2px 6px;align-self:flex-start;}
+.rb-recommend-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--ink-amber);background:rgba(245,181,68,.12);border:1px solid rgba(245,181,68,.35);border-radius:5px;padding:2px 6px;margin-bottom:2px;align-self:flex-start;}
 .rb-empty2{color:var(--txt3);font-size:13px;padding:11px;background:var(--bg);border-radius:9px;text-align:center;line-height:1.5;}
 .rb-excluded{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;}
 .rb-excluded-h{font-size:11px;color:var(--txt3);text-transform:uppercase;letter-spacing:.04em;}
 .rb-excluded-tag{font-size:11px;font-family:var(--font-mono);color:var(--txt2);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;}
 .rb-excluded-tag em{color:var(--txt3);font-style:normal;margin-left:4px;}
 .rb-seating{background:rgba(34,211,238,.06);border:1px solid rgba(34,211,238,.3);border-radius:11px;padding:12px 13px;display:flex;flex-direction:column;gap:7px;}
-.rb-seating-h{font-size:11px;font-weight:700;color:#7fe9fb;text-transform:uppercase;letter-spacing:.04em;}
+.rb-seating-h{font-size:11px;font-weight:700;color:var(--ink-cyan);text-transform:uppercase;letter-spacing:.04em;}
 .rb-seating-rows{display:flex;flex-direction:column;gap:4px;}
 .rb-seating-rows.tight{margin-top:8px;}
 .rb-seat-row{font-size:13px;color:var(--txt);}
 .rb-seat-row b{font-family:var(--font-head);font-weight:600;letter-spacing:.02em;}
-.rb-seat-note{display:flex;align-items:center;gap:5px;margin-top:6px;font-size:12px;font-weight:600;color:#7fe9fb;}
-.rb-seat-note.bad{color:#F0506E;}
+.rb-seat-note{display:flex;align-items:center;gap:5px;margin-top:6px;font-size:12px;font-weight:600;color:var(--ink-cyan);}
+.rb-seat-note.bad{color:var(--ink-red);}
 .rb-seat-assign{display:flex;flex-direction:column;gap:8px;}
 .rb-seat-assign-row{display:grid;grid-template-columns:1fr auto minmax(150px,auto);gap:10px;align-items:center;}
 .rb-seat-assign-row select{min-width:0;}
 .rb-seat-warn{display:flex;flex-direction:column;gap:6px;border:1px solid rgba(240,80,110,.6);background:rgba(240,80,110,.1);color:var(--txt);border-radius:11px;padding:11px 13px;font-size:13px;line-height:1.45;}
-.rb-seat-warn b{color:#F0506E;}
+.rb-seat-warn b{color:var(--ink-red);}
 @media (max-width:520px){.rb-seat-assign-row{grid-template-columns:1fr auto;}.rb-seat-assign-row select{grid-column:1/-1;}}
 .rb-seating-cg{font-family:var(--font-mono);font-size:12px;color:var(--txt2);}
-.rb-ticket-chip{font-family:var(--font-mono);font-size:11px;font-weight:700;color:#22D3EE;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);border-radius:5px;padding:2px 7px;}
+.rb-ticket-chip{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--ink-cyan);background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);border-radius:5px;padding:2px 7px;}
 .rb-detail-status{display:flex;align-items:center;gap:12px;border:1px solid;border-radius:11px;padding:12px 14px;margin-bottom:16px;flex-wrap:wrap;}
 .rb-cap{font-size:12.5px;color:var(--txt2);font-family:var(--font-mono);}
 .rb-block{margin-bottom:18px;}
@@ -4228,39 +4379,39 @@ const CSS = `
 .rb-pass-item{display:flex;align-items:center;gap:8px;padding:5px 8px;background:rgba(255,255,255,.04);border-radius:7px;font-size:12.5px;}
 .rb-pass-name{flex:1;font-weight:500;}
 .rb-pass-weight{font-family:var(--font-mono);font-size:11.5px;color:var(--txt2);}
-.rb-pass-del{background:none;border:none;color:var(--txt3);cursor:pointer;padding:2px;line-height:1;display:flex;align-items:center;}
-.rb-pass-del:hover{color:#F0506E;}
-.rb-mini{display:inline-flex;align-items:center;gap:4px;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;}
+.rb-pass-del{background:none;border:none;color:var(--txt3);cursor:pointer;min-width:32px;min-height:32px;line-height:1;display:flex;align-items:center;justify-content:center;}
+.rb-pass-del:hover{color:var(--ink-red);}
+.rb-mini{display:inline-flex;align-items:center;gap:4px;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12.5px;font-weight:600;cursor:pointer;transition:filter .12s,box-shadow .12s;}
 .rb-mini:hover{filter:brightness(1.15);}
-.rb-mini.go{background:rgba(34,211,238,.14);border-color:rgba(34,211,238,.4);color:#7fe9fb;}
-.rb-mini.danger{color:#F0506E;border-color:rgba(240,80,110,.35);}
+.rb-mini.go{background:rgba(34,211,238,.14);border-color:rgba(34,211,238,.4);color:var(--ink-cyan);}
+.rb-mini.danger{color:var(--ink-red);border-color:rgba(240,80,110,.35);}
 .rb-mini:disabled{opacity:.4;cursor:not-allowed;}
-.rb-ghost,.rb-secondary,.rb-go{display:inline-flex;align-items:center;gap:7px;border-radius:10px;font-size:14px;font-weight:600;padding:11px 16px;cursor:pointer;font-family:var(--font-ui);transition:.13s;border:1px solid transparent;}
+.rb-ghost,.rb-secondary,.rb-go{display:inline-flex;align-items:center;gap:7px;border-radius:10px;font-size:14px;font-weight:600;padding:11px 16px;cursor:pointer;font-family:var(--font-ui);transition:filter .13s,box-shadow .13s;border:1px solid transparent;}
 .rb-ghost{background:transparent;border-color:var(--line);color:var(--txt2);}
 .rb-ghost:hover{color:var(--txt);border-color:var(--txt3);}
-.rb-ghost.danger-text{color:#F0506E;border-color:rgba(240,80,110,.4);}
+.rb-ghost.danger-text{color:var(--ink-red);border-color:rgba(240,80,110,.4);}
 .rb-secondary{background:var(--raised);border-color:var(--line);color:var(--txt);}
 .rb-secondary:hover{filter:brightness(1.12);}
 .rb-go{background:linear-gradient(145deg,#2DD46A,#22C55E);color:#06202b;box-shadow:0 3px 12px rgba(45,212,106,.25);}
 .rb-go:hover{filter:brightness(1.07);}
 .rb-go:disabled,.rb-secondary:disabled,.rb-ghost:disabled{opacity:.4;cursor:not-allowed;filter:none;}
-.rb-section-h{display:flex;align-items:center;gap:7px;font-family:var(--font-head);font-weight:600;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:#7fe9fb;border-top:1px solid var(--line);padding-top:14px;margin-top:3px;}
+.rb-section-h{display:flex;align-items:center;gap:7px;font-family:var(--font-head);font-weight:600;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-cyan);border-top:1px solid var(--line);padding-top:14px;margin-top:3px;}
 .rb-section-h em{color:var(--txt3);font-style:normal;font-family:var(--font-ui);font-weight:400;font-size:11px;text-transform:none;letter-spacing:0;}
 .rb-seats-edit{display:flex;flex-direction:column;gap:8px;}
 .rb-seat-edit{display:flex;gap:8px;align-items:center;}
 .rb-seat-name{flex:1;}
 .rb-seat-arm{width:120px;}
 .rb-fleet-list{display:flex;flex-direction:column;gap:8px;}
-.rb-check-badge{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:9px;border:1px solid rgba(240,80,110,.5);background:rgba(240,80,110,.12);color:#F0506E;font:600 12.5px var(--font-body, inherit);cursor:pointer;white-space:nowrap;}
-.rb-check-badge.ok{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.12);color:#22C55E;}
+.rb-check-badge{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border-radius:9px;border:1px solid rgba(240,80,110,.5);background:rgba(240,80,110,.12);color:var(--ink-red);font:600 12.5px var(--font-ui);cursor:pointer;white-space:nowrap;}
+.rb-check-badge.ok{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.12);color:var(--ink-green);}
 .rb-check-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px solid var(--line);}
 .rb-check-row:first-of-type{border-top:0;}
 .rb-check-ico{flex:0 0 18px;padding-top:2px;color:var(--txt3);}
-.rb-check-row.done .rb-check-ico{color:#22C55E;}
+.rb-check-row.done .rb-check-ico{color:var(--ink-green);}
 .rb-check-main{flex:1;min-width:0;font-size:13.5px;}
-.rb-check-tag{font-style:normal;font-size:10.5px;color:var(--txt3);border:1px solid var(--line);border-radius:5px;padding:0 5px;margin-left:4px;white-space:nowrap;}
+.rb-check-tag{font-style:normal;font-size:11px;color:var(--txt3);border:1px solid var(--line);border-radius:5px;padding:0 5px;margin-left:4px;white-space:nowrap;}
 .rb-check-info{font-size:12px;color:var(--txt2);margin-top:2px;}
-.rb-check-info.bad{color:#F5B544;}
+.rb-check-info.bad{color:var(--ink-amber);}
 .rb-check-box{flex:0 0 auto;margin:0;}
 .rb-fleet-times{border:1px solid var(--line, rgba(255,255,255,.08));border-radius:10px;padding:10px 12px;margin:0 0 12px;}
 .rb-fleet-row{display:flex;align-items:center;gap:8px;}
@@ -4268,13 +4419,13 @@ const CSS = `
 .rb-fleet-pending .rb-fleet-main:disabled{cursor:default;opacity:.85;}
 .rb-review-head{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:13px;}
 .rb-link-out{width:100%;font-family:var(--font-mono);font-size:12.5px;padding:10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--txt);}
-.rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:.12s;}
+.rb-fleet-main{flex:1;display:flex;flex-direction:column;gap:3px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px 13px;cursor:pointer;text-align:left;color:inherit;transition:filter .12s,box-shadow .12s;}
 .rb-fleet-main:hover{border-color:var(--txt3);}
 .rb-fleet-reg{font-family:var(--font-head);font-weight:700;font-size:18px;letter-spacing:.04em;}
 .rb-fleet-type{font-size:12px;color:var(--txt2);}
 .rb-fleet-wb{display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11.5px;margin-top:2px;}
-.rb-role-pill{display:inline-flex;align-items:center;font-family:var(--font-mono);font-size:10.5px;font-weight:700;border-radius:6px;padding:2px 8px;}
-.rb-role-select{width:auto;padding:7px 10px;font-size:12.5px;}
+.rb-role-pill{display:inline-flex;align-items:center;font-family:var(--font-mono);font-size:11px;font-weight:700;border-radius:6px;padding:2px 8px;}
+.rb-root .rb-role-select{width:auto;padding:7px 10px;font-size:12.5px;}
 @media (max-width:760px){
   .rb-header{gap:10px;padding:11px 13px;}
   .rb-brand h1{font-size:18px;}
@@ -4290,14 +4441,49 @@ const CSS = `
   .rb-viewtoggle button{padding:7px 9px;font-size:11.5px;}
 }
 @media (max-width:440px){
-  .rb-brand p{display:none;}
-  .rb-clock-lt{display:none;}
-  .rb-counter{display:none;}
-  .rb-actions{width:100%;justify-content:space-between;}
+  /* Uhrzeit, Titel und Name stehen am Handy ohnehin oben bzw. im Menü. */
+  .rb-clock,.rb-counter,.rb-brand p,.rb-account-name,.rb-role-chip-as{display:none;}
+  .rb-brand h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
   .rb-presence-pop{right:0;left:auto;max-width:82vw;}
   .rb-backdrop{padding:8px;}
   .rb-modal,.rb-modal.wide{max-width:100%;}
   .rb-modal-scroll{padding:14px 14px;}
   .rb-modal-head{padding:13px 15px;}
 }
+/* Handy: Die Kopfzeile nahm fixiert die halbe Höhe ein – hier scrollt sie mit,
+   Seltenes steckt im Konto-Menü, und die Fußzeile steht unter den Kacheln. */
+@media (max-width:760px){
+  .rb-header{position:relative;gap:8px;}
+  .rb-actions{display:contents;}
+  .rb-actions>.rb-viewas,.rb-check-badge,.rb-rare{display:none;}
+  .rb-conn-wrap{order:1;margin-left:auto;}
+  .rb-account{order:2;}
+  .rb-viewtoggle{order:3;flex:1 1 auto;}
+  .rb-viewtoggle button{flex:1;justify-content:center;min-height:40px;}
+  .rb-actions>.rb-icon-btn{order:4;width:44px;height:44px;}
+  .rb-clock{order:5;}
+  .rb-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;}
+  .rb-stat{flex-wrap:wrap;justify-content:center;gap:3px 6px;padding:7px 2px;}
+  .rb-stat-lbl{flex:0 0 100%;text-align:center;letter-spacing:0;}
+  .rb-stat-lbl em{display:none;}
+  .rb-counter,.rb-slotfree,.rb-overdue-pill{grid-column:1/-1;}
+  .rb-slotfree{gap:3px 5px;padding:6px 9px;font-size:12px;}
+  .rb-account-pop{width:min(290px,calc(100vw - 26px));}
+  .rb-menu-more{display:flex;flex-direction:column;border-bottom:1px solid var(--line);margin-bottom:4px;padding-bottom:4px;}
+  .rb-menu-more>b{padding:8px 12px;overflow:hidden;text-overflow:ellipsis;}
+  .rb-actions .rb-menu-more .rb-viewas{max-width:none;width:auto;margin:0 12px 6px;min-height:44px;}
+  .rb-strip .rb-reg{font-size:22px;letter-spacing:.03em;}
+  .rb-foot{display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 13px 22px;}
+  .rb-foot>*{position:static;}
+}
+/* Finger statt Maus: größere Ziele; 16px verhindert den Auto-Zoom auf iOS. */
+@media (pointer:coarse){
+  .rb-root input,.rb-root select,.rb-root textarea{font-size:16px;}
+  .rb-mini,.rb-chip,.rb-color-opt,.rb-viewtoggle button,.rb-kid-check,.rb-check-badge{min-height:40px;}
+  .rb-sms-ph .rb-mini{min-height:36px;}
+  .rb-pass-del,.rb-rejected-x{min-width:40px;min-height:40px;}
+  .rb-order-btn{width:40px;height:36px;}
+  .rb-tl-card .rb-order-btn{width:28px;height:26px;}
+}
+@media (prefers-reduced-motion:reduce){.rb-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important;}}
 `;
